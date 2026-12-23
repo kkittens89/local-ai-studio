@@ -639,8 +639,8 @@ def _plan_lmstudio_model_configs(models: list[dict[str, Any]]) -> list[dict[str,
 # pi auto-compaction settings
 # ---------------------------------------------------------------------------
 
-PI_COMPACTION_RESERVE = 16384
-PI_COMPACTION_KEEP_RECENT = 8000
+PI_COMPACTION_RESERVE = 8192
+PI_COMPACTION_KEEP_RECENT = 4000
 
 
 def _compaction_values_for_window(window: int) -> tuple[int, int]:

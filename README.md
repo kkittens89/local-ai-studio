@@ -119,19 +119,19 @@ Without a quantized KV cache, Devstral Small 2 24B (Q3_K_M) only fits a 16K cont
 
 ### `pi` auto-compaction and context errors
 
-`pi` reserves `reserveTokens` (default `16384`) of the context window for output and auto-compacts when the conversation passes `contextWindow - reserveTokens`. It only summarizes history older than `keepRecentTokens` (default `20000`). On a small window such as 16K, that default is larger than the whole window, so compaction never runs and `pi` can shrink the reply budget until the request fails (for example `max_completion_tokens: 1`).
+`pi` reserves `reserveTokens` (default `16384`, tuned down to `8192` by `studio models setup`) of the context window for output and auto-compacts when the conversation passes `contextWindow - reserveTokens`. It only summarizes history older than `keepRecentTokens` (default `20000`). On a small window such as 16K, that default is larger than the whole window, so compaction never runs and `pi` can shrink the reply budget until the request fails (for example `max_completion_tokens: 1`).
 
 `studio models setup` merges this into `~/.pi/agent/settings.json` (backing it up first and preserving unrelated settings; path override `PI_SETTINGS_JSON`):
 
 ```json
 "compaction": {
   "enabled": true,
-  "reserveTokens": 16384,
-  "keepRecentTokens": 8000
+  "reserveTokens": 8192,
+  "keepRecentTokens": 4000
 }
 ```
 
-These values are used when every `lmstudio` model in `~/.pi/agent/models.json` has a window of at least 32K, or all windows are equal. Smaller windows scale down (`reserveTokens` = half the window, `keepRecentTokens` = a quarter, never above `16384`/`8000`). When the configured models have different window sizes, the global values stay at `16384`/`8000` and each model gets its own entry under `compaction.modelOverrides` keyed `lmstudio/<model-id>`, sized for that model's window.
+These values are used when every `lmstudio` model in `~/.pi/agent/models.json` has a window of at least 32K, or all windows are equal. Smaller windows scale down (`reserveTokens` = half the window, `keepRecentTokens` = a quarter, never above `8192`/`4000`). When the configured models have different window sizes, the global values stay at `8192`/`4000` and each model gets its own entry under `compaction.modelOverrides` keyed `lmstudio/<model-id>`, sized for that model's window.
 
 ### `pi` role-alternation errors (Jinja template 500)
 
