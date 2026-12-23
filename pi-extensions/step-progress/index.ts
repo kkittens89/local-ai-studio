@@ -170,6 +170,16 @@ export function layoutBar(plan: PlanState, now: number, idle: boolean, width: nu
 	return { head, label: "", time: b.time };
 }
 
+export function pausedHint(plan: PlanState, idle: boolean): string {
+	if (!idle || !plan.steps.length || allDone(plan)) return "";
+	const idx = activeIndex(plan);
+	if (idx >= 0) {
+		const stepNum = idx + 1;
+		return `Paused \u2014 type: continue with step ${stepNum} \u00b7 /plan to view \u00b7 /plan clear to reset`;
+	}
+	return "Paused \u2014 type: continue \u00b7 /plan to view \u00b7 /plan clear to reset";
+}
+
 export function renderBarPlain(plan: PlanState, now: number, idle: boolean, width: number): string {
 	const l = layoutBar(plan, now, idle, width);
 	const sep = " \u00b7 ";
@@ -443,7 +453,12 @@ export default function stepProgressExtension(pi: ExtensionAPI) {
 						let line = theme.fg(b.complete ? "success" : "accent", b.bar) + " " + theme.fg("text", b.count);
 						if (l.label) line += sep + theme.fg("muted", l.label);
 						line += sep + theme.fg("dim", l.time);
-						return [truncateToWidth(line, width)];
+						const lines = [truncateToWidth(line, width)];
+						const hint = pausedHint(plan, !working);
+						if (hint) {
+							lines.push(truncateToWidth(theme.fg("dim", hint), width));
+						}
+						return lines;
 					},
 				};
 			},
