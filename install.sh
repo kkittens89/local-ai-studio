@@ -57,6 +57,18 @@ if command -v pi >/dev/null 2>&1 && [ -f "$SRC/pi-extensions/step-progress/index
   echo "Installed pi extension: $HOME/.pi/agent/extensions/step-progress/index.ts (loads on the next pi start/resume)"
 fi
 
+# Optional: pi godot-guard extension (blocks bare `godot --editor`, flags broken .tscn/.tres files)
+if command -v pi >/dev/null 2>&1 && [ -f "$SRC/pi-extensions/godot-guard/index.ts" ]; then
+  mkdir -p "$HOME/.pi/agent/extensions/godot-guard"
+  install -m 644 "$SRC/pi-extensions/godot-guard/index.ts" "$HOME/.pi/agent/extensions/godot-guard/index.ts"
+  echo "Installed pi extension: $HOME/.pi/agent/extensions/godot-guard/index.ts (loads on the next pi start/resume)"
+fi
+
+# Godot 4.8 AGENTS.md template (studio game copies it into new Godot projects)
+if [ -f "$SRC/data/godot-AGENTS.md" ]; then
+  install -m 644 "$SRC/data/godot-AGENTS.md" "$SHARE_DIR/godot-AGENTS.md"
+fi
+
 # Optional: coding-agent skills (only if the agent is installed)
 for skills_root in "$HOME/.pi/agent/skills" "$HOME/.hermes/skills"; do
   if [ -d "$skills_root" ]; then

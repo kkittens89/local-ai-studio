@@ -95,3 +95,14 @@ The `pi` extension in `pi-extensions/step-progress/` (installed to `~/.pi/agent/
 - `/plan` shows the checklist, `/plan clear` removes it, `/plan done N`, `/plan start N`, `/plan skip N` adjust it, and `/plan hide` / `/plan bar` hide or show the bar.
 - The checklist is saved in the `pi` session (so `pi -c` / `studio resume` restores it) and mirrored to `~/.local/share/local-ai-studio/plans/<hash>.json`, never inside the project folder. `studio projects` then adds a `PROGRESS` column and the **CURRENT PROJECTS** panel shows e.g. `4/6 ~2m` next to the project.
 - It loads the next time `pi` starts or is resumed; an already running `pi` keeps its current extensions until restarted.
+
+## Godot 4.8 Guardrails (`godot-guard` + project `AGENTS.md`)
+
+The `pi` extension in `pi-extensions/godot-guard/` (installed to `~/.pi/agent/extensions/godot-guard/` by `install.sh` when `pi` is present) stops two Godot mistakes coding models keep repeating:
+
+- **Hanging editor launches:** before a `bash` command runs, it blocks `godot --editor` / `godot -e` unless the command also has `--quit` or `--quit-after` (a bare editor opens a window and the bash tool waits for it to close). It also blocks `godot -s scene.tscn` / `--script scene.tscn`, because `--script` expects a `.gd` script. The model gets a message telling it to use `timeout 15 godot --headless --path . --quit-after 5` (or `timeout 30 godot --headless --path . --import` for assets) instead. Headless checks, `--version`, `--help`, `--import`, `--check-only`, and exports are allowed, and mentions inside `grep`, `echo`, or comments are ignored.
+- **Broken scene files:** after `write` or `edit` on a `.tscn`/`.tres` file (and after a `bash` command that names one), it checks that the first line is `[gd_scene ... format=3]` / `[gd_resource ... format=3]` and that no `ExtResource("res://...")` / `SubResource("res://...")` raw paths are used. Problems are appended to the tool result with the line number and the fix, so the model repairs the file right away. Files are only read, never changed.
+
+`studio game <name>` also copies `data/godot-AGENTS.md` (installed to `~/.local/share/local-ai-studio/godot-AGENTS.md`) into new and existing Godot projects as `AGENTS.md`, which `pi` reads automatically. An existing `AGENTS.md` is never overwritten.
+
+Both extensions load the next time `pi` starts or is resumed.

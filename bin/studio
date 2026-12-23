@@ -143,6 +143,15 @@ config/name="$name"
 config/features=PackedStringArray("4.8", "Forward Plus")
 PROJ
     fi
+    # Seed Godot 4.8 rules for coding agents (never overwrite an existing AGENTS.md)
+    if [ ! -e "$dir/AGENTS.md" ]; then
+      for tpl in "${STUDIO_GODOT_AGENTS:-}" "$HOME/.local/share/local-ai-studio/godot-AGENTS.md" "$SCRIPT_DIR/../data/godot-AGENTS.md"; do
+        if [ -n "$tpl" ] && [ -f "$tpl" ]; then
+          cp "$tpl" "$dir/AGENTS.md" && echo "Added $dir/AGENTS.md (Godot 4.8 rules for pi / hermes)"
+          break
+        fi
+      done
+    fi
     echo "Ready: $dir (Godot 4.8 project)"
   fi
 
