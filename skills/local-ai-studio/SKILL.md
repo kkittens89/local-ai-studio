@@ -81,3 +81,14 @@ studio 3d slice ./model.stl [--dry-run]
 - Use `text`/`image` (`hunyuan` fast ~1.5 min default, or `trellis2` sharper detail) for organic/decorative prints; use `cad` (OpenSCAD + Manifold) for dimensional functional parts.
 - Default build-volume check is `--printer cc2` (Elegoo Centauri Carbon 2: `256 x 256 x 256 mm`). Outputs live in `~/AI-Studio/3d/`.
 - For multi-color (CANVAS) prints, color-paint the repaired `.stl` in ElegooSlicer rather than baking AI textures.
+
+### 9. Projects & Resume (continue a pi session where it left off)
+```bash
+studio projects [--json]         # auto-discovered projects with status LIVE (tmux) / LIVE (window) / SAVED / IDLE
+studio resume [name|number] [--dry-run] [--no-tmux] [--force]   # continue the latest (or named) project
+studio project open <name|number>
+studio project add <path>
+```
+- Resumed projects and `studio game` launches run `pi` inside a persistent tmux session `studio-<name>` when tmux is installed, so closing the terminal does not stop `pi`. Tell the user to reopen with `studio` -> `R` or `studio resume <name>`.
+- If a project is `LIVE (window)`, do not start another `pi` for it; point the user to the existing window. Never kill or restart a user's running `pi` process.
+- The interactive `studio` menu shows a CURRENT PROJECTS side panel (>= 92 columns) with shortcuts `R`, `rN`, `oN`, `p`.

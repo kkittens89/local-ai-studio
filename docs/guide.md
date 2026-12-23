@@ -64,3 +64,20 @@ Run `studio game my-rpg` (or `studio game my-rpg --model agent --thinking off`) 
 - **Repair & scale any mesh:** `studio 3d repair model.glb --height-mm 90 --open` (fixes holes, drops flat onto `z = 0`, checks **Elegoo Centauri Carbon 2** `256 x 256 x 256 mm` build volume, and opens in ElegooSlicer).
 - **Multi-color tip:** For Elegoo CANVAS multi-color prints, paint zones directly on the repaired `.stl` inside ElegooSlicer.
 - Check installed 3D models & tools: `studio 3d status`
+
+## Continue Where You Left Off (Projects & Resume)
+Open **Local AI Studio** and the menu shows a **CURRENT PROJECTS** side panel listing your game projects with their status:
+- **LIVE tmux**: `pi` is still running in the background; resume jumps right back in, even mid-turn.
+- **LIVE win**: `pi` is open in another terminal window. Switch to that window; resume won't start a second copy.
+- **SAVED**: a saved `pi` chat exists and will be continued (`pi -c`) with the same model and thinking level.
+- **IDLE**: no `pi` session yet.
+
+Shortcuts in the menu: **`R`** resume the latest project, **`r1`** / **`r2`** resume project #1 / #2, **`o1`** open project #1 in Godot or its folder, **`p`** full list. Type a menu number (like `3` or `3D`) and press Enter to pick a menu entry.
+
+```bash
+studio projects                 # see all projects and their status
+studio resume                   # continue the most recent project
+studio resume chess-rpg         # continue a specific project
+```
+
+Projects resumed this way (and `pi` started with `studio game`) run inside **tmux**, so you can close the window and `pi` keeps working. Reopen Local AI Studio and press `R`, or run `studio resume <name>`. To step away without stopping `pi`, press `Ctrl+B`, then `D`.

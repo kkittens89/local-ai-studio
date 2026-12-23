@@ -255,3 +255,24 @@ studio 3d slice ./model.stl
 ```
 
 Outputs are saved under `~/AI-Studio/3d/` (concept image / `.glb` / `.scad` / repaired `.stl` kept together per run).
+
+## Projects & Resume (`studio projects` / `studio resume`)
+
+Never lose your place in a `pi` coding session. Local AI Studio finds your projects automatically (`~/Games/*`, any folder that has saved `pi` sessions, plus folders added with `studio project add`) and shows whether each one is running or saved.
+
+```bash
+studio projects                 # list projects: engine, status, sessions, last active, model
+studio projects --json          # same list as JSON
+studio resume                   # resume the most recently active project
+studio resume chess-rpg         # resume a project by name (or by its number in the list)
+studio resume chess-rpg --dry-run   # show what would happen without launching anything
+studio resume chess-rpg --no-tmux   # run pi directly in this window instead of tmux
+studio project open chess-rpg   # open in the Godot editor (Godot projects) or the file manager
+studio project add ~/Projects/my-tool   # track a project outside ~/Games
+```
+
+Status values: `LIVE (tmux)` = `pi` is running in a persistent `studio-<name>` tmux session and can be reattached, even mid-turn; `LIVE (window)` = `pi` is running in an ordinary terminal window (resume warns instead of starting a second `pi` on the same session; `--force` overrides); `SAVED` = saved `pi` session(s) exist, resumed with `pi -c` using the session's last model and thinking level; `IDLE` = no session yet.
+
+When `tmux` is installed, resumed projects (and `pi` launched by `studio game`) run inside a tmux session named `studio-<name>`, so closing the terminal window keeps `pi` working; reopen it with `studio resume <name>` or `studio` -> `R`. Detach without stopping with `Ctrl+B`, then `D`. Without `tmux`, `pi` runs directly in the window and closing it stops the current turn, but `pi -c` still restores the chat history. `studio game` accepts `--no-tmux` to skip tmux.
+
+The interactive `studio` menu shows a **CURRENT PROJECTS** side panel on the right when the terminal is at least 92 columns wide (stacked below the menu on narrower terminals). Shortcuts: `R` resume the latest project, `r1` / `r2` ... resume project #N, `o1` / `o2` ... open project #N, `p` full projects list, `q` quit. Menu entries are chosen by typing their number (for example `3`, `3D`, `10`).

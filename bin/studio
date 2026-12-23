@@ -12,6 +12,10 @@ else
   CLI="$HOME/.local/share/local-ai-studio/studio_cli.py"
 fi
 GUIDE="$HOME/Documents/Local AI Studio Guide.md"
+PM="$HOME/.local/share/local-ai-studio/project_manager.py"
+if [ ! -f "$PM" ] && [ -f "$SCRIPT_DIR/../lib/project_manager.py" ]; then
+  PM="$SCRIPT_DIR/../lib/project_manager.py"
+fi
 
 show_help() {
   cat <<'HELP'
@@ -33,6 +37,11 @@ Usage:
   studio model [list|current|use|auto|restore]
                                           Inspect, switch, auto-route, or restore LM Studio models
   studio comfy [open|start|stop|logs]     Control ComfyUI (http://127.0.0.1:8188)
+  studio projects [--json]                List projects with live/saved status (LIVE tmux / LIVE window / SAVED / IDLE)
+  studio resume [name|#] [options]        Resume a project's pi session (latest if omitted) in persistent tmux
+                                            Options: --no-tmux  --force  --dry-run  --pick
+  studio project open <name|#>            Open a project in Godot (Godot projects) or its folder
+  studio project add <path>               Register a project folder outside ~/Games
   studio godot                            Launch Godot 4.8
   studio status                           Show GPU VRAM, LM Studio, ComfyUI, Godot, routing
   studio free                             Unload ComfyUI models from VRAM
@@ -52,6 +61,8 @@ HELP
 }
 
 scaffold_game() {
+  local no_tmux=0
+  local force_pi=0
   local name=""
   local engine=""
   local agent=""
@@ -61,6 +72,14 @@ scaffold_game() {
 
   while [ $# -gt 0 ]; do
     case "$1" in
+      --no-tmux)
+        no_tmux=1
+        shift
+        ;;
+      --force)
+        force_pi=1
+        shift
+        ;;
       --model)
         model_spec="${2:-}"
         shift 2
@@ -168,6 +187,15 @@ PROJ
         pi_args+=(--model "lmstudio/$model_id")
       fi
       echo "Launching pi (${pi_args[*]}) in $dir ..."
+      if [ -f "$PM" ]; then
+        launch_args=(launch --dir "$dir" --fresh --thinking "$thinking")
+        if [ -n "$model_id" ] && [ "$mode" = "switch" ]; then
+          launch_args+=(--model "lmstudio/$model_id")
+        fi
+        [ "$no_tmux" -eq 1 ] && launch_args+=(--no-tmux)
+        [ "$force_pi" -eq 1 ] && launch_args+=(--force)
+        cd "$dir" && exec python3 "$PM" "${launch_args[@]}"
+      fi
       cd "$dir" && exec pi "${pi_args[@]}"
       ;;
     hermes*) cd "$dir" && exec hermes ;;
@@ -179,25 +207,80 @@ PROJ
 interactive_menu() {
   local hw_label
   hw_label=$("$CLI" _helper header 2>/dev/null || echo "Local AI")
+  local menu_items=(
+    "1. Make an image"
+    "2. Make a video (from an image)"
+    "3. Make game assets (sprite / pixel art / tile / icon)"
+    "3D. 3D Printable (Hunyuan3D / OpenSCAD / STL)"
+    "4. Make a game with AI (pi / hermes)"
+    "5. Recommend & set up models (for this PC)"
+    "6. Switch coding model"
+    "7. Open ComfyUI editor"
+    "8. Open Godot 4.8"
+    "9. Open AI-Studio folder"
+    "10. Status & VRAM"
+    "11. Free VRAM / Stop ComfyUI"
+    "12. Quick Guide"
+    "R. Resume Last Project"
+    "Quit"
+  )
   while true; do
     clear || true
-    gum style --border rounded --padding "0 2" --border-foreground 212 --bold "Local AI Studio  ($hw_label)"
-    local choice
-    choice=$(gum choose --height 14 \
-      "1. Make an image" \
-      "2. Make a video (from an image)" \
-      "3. Make game assets (sprite / pixel art / tile / icon)" \
-      "3D. 3D Printable (Hunyuan3D / OpenSCAD / STL)" \
-      "4. Make a game with AI (pi / hermes)" \
-      "5. Recommend & set up models (for this PC)" \
-      "6. Switch coding model" \
-      "7. Open ComfyUI editor" \
-      "8. Open Godot 4.8" \
-      "9. Open AI-Studio folder" \
-      "10. Status & VRAM" \
-      "11. Free VRAM / Stop ComfyUI" \
-      "12. Quick Guide" \
-      "Quit") || break
+    local cols title latest_name menu_out
+    cols=$(tput cols 2>/dev/null || echo "${COLUMNS:-80}")
+    [[ "$cols" =~ ^[0-9]+$ ]] || cols=80
+    title="Local AI Studio  ($hw_label)"
+    if [ -f "$PM" ]; then
+      latest_name=$(python3 "$PM" latest-name 2>/dev/null || true)
+      menu_out=$(printf '%s\n' "${menu_items[@]}" | sed "s|^R\. Resume Last Project$|R. Resume Last Project${latest_name:+ ($latest_name)}|" \
+        | python3 "$PM" menu-preview --cols "$cols" --title "$title" 2>/dev/null || true)
+    else
+      menu_out=""
+    fi
+    if [ -n "$menu_out" ]; then
+      printf '%s\n' "$menu_out"
+    else
+      printf '%s\n' "$title" "${menu_items[@]}"
+    fi
+    local choice=""
+    printf '\n'
+    read -rp "Choice (number, R, r1, o1, p, q): " choice || break
+    choice="${choice#"${choice%%[![:space:]]*}"}"
+    choice="${choice%"${choice##*[![:space:]]}"}"
+    [ -z "$choice" ] && continue
+
+    # Side-panel shortcuts: R resume latest, rN resume #N, oN open #N, p projects list
+    case "$choice" in
+      [Rr])
+        python3 "$PM" resume || true
+        read -rp "Press Enter to return to menu..." || break
+        continue
+        ;;
+      [Rr][0-9]*)
+        python3 "$PM" resume "${choice:1}" || true
+        read -rp "Press Enter to return to menu..." || break
+        continue
+        ;;
+      [Oo][0-9]*)
+        python3 "$PM" open "${choice:1}" || true
+        sleep 1
+        continue
+        ;;
+      [Pp])
+        python3 "$PM" list || true
+        read -rp "Press Enter to return to menu..." || break
+        continue
+        ;;
+      [Qq]|quit|exit)
+        break
+        ;;
+    esac
+    # Typed numbers map to the matching menu entry (e.g. 3 -> "3. ...", 3d -> "3D. ...")
+    if [[ "$choice" =~ ^[0-9]+[dD]?$ ]]; then
+      for it in "${menu_items[@]}"; do
+        if [[ "${it%%.*}" == "${choice^^}" ]]; then choice="$it"; break; fi
+      done
+    fi
 
     case "$choice" in
       1.*)
@@ -365,6 +448,10 @@ interactive_menu() {
           read -rp "Press Enter..."
         fi
         ;;
+      R.*)
+        python3 "$PM" resume || true
+        read -rp "Press Enter to return to menu..." || break
+        ;;
       Quit)
         break
         ;;
@@ -389,6 +476,23 @@ case "$cmd" in
     ;;
   game)
     scaffold_game "$@"
+    ;;
+  projects|resume)
+    pm_sub=list
+    [ "$cmd" = resume ] && pm_sub=resume
+    exec python3 "$PM" "$pm_sub" "$@"
+    ;;
+  project)
+    psub="${1:-}"
+    shift || true
+    case "$psub" in
+      open|add) exec python3 "$PM" "$psub" "$@" ;;
+      list|"") exec python3 "$PM" list "$@" ;;
+      *) echo "Usage: studio project <open|add> <name|path>" >&2; exit 1 ;;
+    esac
+    ;;
+  menu-preview)
+    exec python3 "$PM" menu-preview "$@"
     ;;
   godot)
     nohup "$HOME/.local/bin/godot" "$@" >/dev/null 2>&1 &
