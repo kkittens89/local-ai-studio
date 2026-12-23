@@ -223,15 +223,17 @@
       "quant": "Q4_K_M",
       "size_gb": 9,
       "min_vram_gb": 14,
-      "context_window": 32768,
-      "max_tokens": 16384,
+      "context_window": 49152,
+      "max_tokens": 8192,
       "reasoning": true,
       "default_thinking": "low",
       "roles": [
         "code",
         "long"
       ],
-      "notes": "Steady 14B coder leaving ~6 GB free on 16 GB cards for long 32K multi-file context."
+      "notes": "Steady 14B coder. With Flash Attention and a q8_0 KV cache it runs a 48K context on 16 GB cards (~28 tok/s, ~1.8 GB VRAM free); 64K left only ~0.4 GB free.",
+      "kv_cache": "q8_0",
+      "flash_attention": true
     },
     "gpt-oss-20b-mxfp4": {
       "id": "gpt-oss-20b",
@@ -242,8 +244,8 @@
       "quant": "MXFP4",
       "size_gb": 12.11,
       "min_vram_gb": 16,
-      "context_window": 32768,
-      "max_tokens": 16384,
+      "context_window": 65536,
+      "max_tokens": 8192,
       "reasoning": true,
       "default_thinking": "low",
       "roles": [
@@ -251,7 +253,9 @@
         "chat",
         "design"
       ],
-      "notes": "MoE (~3.6B active params/token) — very fast token generation on 16 GB+ GPUs with strong tool calling."
+      "notes": "MoE (~3.6B active params/token) - very fast token generation with strong tool calling. With Flash Attention and a q8_0 KV cache it runs a 64K context on 16 GB GPUs (~87 tok/s, ~2.3 GB VRAM free).",
+      "kv_cache": "q8_0",
+      "flash_attention": true
     },
     "devstral-small-2-24b-q3": {
       "id": "devstral-small-2-24b-instruct-2512",
@@ -262,8 +266,8 @@
       "quant": "Q3_K_M",
       "size_gb": 11.47,
       "min_vram_gb": 16,
-      "context_window": 16384,
-      "max_tokens": 16384,
+      "context_window": 32768,
+      "max_tokens": 8192,
       "reasoning": false,
       "default_thinking": "off",
       "roles": [
@@ -271,7 +275,9 @@
         "godot",
         "refactor"
       ],
-      "notes": "Purpose-built 24B agentic coder quantized to Q3_K_M. 16K context fits safely on 16 GB GPUs with an unquantized KV cache; 24K+ can run out of memory allocating compute buffers."
+      "notes": "Purpose-built 24B agentic coder quantized to Q3_K_M. With Flash Attention and a q8_0 KV cache it runs a 32K context on 16 GB GPUs (~18 tok/s on long prompts, ~20-31 tok/s on short ones, under 1 GB VRAM free); 36K-40K leaves too little headroom and 49K runs out of memory. Without q8_0 KV, stay at 16K.",
+      "kv_cache": "q8_0",
+      "flash_attention": true
     },
     "devstral-small-2-24b-q4": {
       "id": "devstral-small-2-24b-instruct-2512",

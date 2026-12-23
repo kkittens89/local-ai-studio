@@ -7,8 +7,8 @@ Everything is driven by one command: **`studio`** (or the **Local AI Studio** ap
 ## Features
 
 - **Hardware-aware LLM advisor** – detects your GPU VRAM (NVIDIA / AMD / Apple Silicon / CPU), system RAM, CPU cores, and mounted storage drives, then recommends GGUF coding models matched to your hardware tier (`<=8 GB`, `12 GB`, `16 GB`, `24 GB`, `48 GB+`).
-- **One-command LM Studio + `pi` integration** – `studio models setup` downloads verified GGUFs onto your largest storage drive (keeping `/home` lean), symlinks them into LM Studio, merges them into `~/.pi/agent/models.json` with `maxTokens: 16384` and VRAM-safe context windows, and writes role-based routing (`agent`, `code`, `fast`, `heavy`).
-- **Smart model switching & restore** – `studio model use <role>` and `studio model auto "<task>"` load the right model with `--gpu max`, `--parallel 1`, and safe context length, and `studio model restore` puts back whatever model was loaded beforehand.
+- **One-command LM Studio + `pi` integration** – `studio models setup` downloads verified GGUFs onto your largest storage drive (keeping `/home` lean), symlinks them into LM Studio, merges them into `~/.pi/agent/models.json` with VRAM-safe `contextWindow`/`maxTokens` values, enables Flash Attention and a `q8_0` KV cache in LM Studio's per-model load defaults, tunes `pi`'s auto-compaction in `~/.pi/agent/settings.json`, and writes role-based routing (`agent`, `code`, `fast`, `heavy`).
+- **Smart model switching & restore** – `studio model use <role>` and `studio model auto "<task>"` load the right model with `--gpu max`, `--parallel 1`, and safe context length (reloading it when it is already loaded at a different context length), and `studio model restore` puts back whatever model was loaded beforehand.
 - **Images** – fast text-to-image with Z-Image-Turbo through the ComfyUI API.
 - **Game assets** – sprites, pixel art, icons, tiles, and concept art, with optional background removal, trimming, pixelizing, and palette reduction.
 - **Sprite-sheet tools** – `asset_tools.py` can post-process images, pack sprites into sheets, and slice sheets into tiles.
@@ -94,14 +94,52 @@ studio model restore                               # Reload whichever model was 
 Reasoning models (like Qwen3 and gpt-oss) spend output tokens on internal thinking before making tool calls. If `pi`'s `models.json` caps `maxTokens` at `4096` and runs with high/medium thinking, a turn can burn all 4,096 tokens thinking and fail with `"Response was truncated before completion"` before writing a single file.
 
 Local AI Studio prevents this automatically:
-- `studio models setup` writes `maxTokens: 16384` and VRAM-safe `contextWindow` values into `~/.pi/agent/models.json` (backing up your existing file and preserving all other providers/models).
+- `studio models setup` writes VRAM-safe `contextWindow` values and catalog `maxTokens` values (`8192` for the 16 GB tier models, `16384` elsewhere) into `~/.pi/agent/models.json` (backing up your existing file and preserving all other providers/models).
 - `studio game` launches `pi` with `--thinking low` for reasoning models and `--thinking off` for non-reasoning models (override anytime with `--thinking <level>` or `STUDIO_PI_THINKING`).
 
 ### VRAM-safe model loading (`--parallel 1` + ComfyUI cleanup)
 
 - `studio model use`, `studio model auto`, and `studio model restore` pass `--parallel 1` to `lms load` so LM Studio does not fall back to its default of 4 parallel slots, which multiplies KV-cache VRAM on smaller GPUs. Override with `STUDIO_LLM_PARALLEL`.
 - Before unloading or loading an LLM, the same commands ask a running ComfyUI to unload its models via `POST /free`. ComfyUI can quietly hold several GB of VRAM in the background. If ComfyUI is not running, this is skipped silently. `--dry-run` never calls ComfyUI or `lms`.
-- On 16 GB GPUs, Devstral Small 2 24B (Q3_K_M) is catalogued at a 16K context window: 16K fits safely with an unquantized KV cache, while 24K+ can run out of memory allocating compute buffers.
+- If the requested model is already loaded but at a different context length (for example an older, smaller window), `studio model use`/`auto` reload it at the configured context instead of leaving the old one in place. `--dry-run` reports the reload without touching LM Studio.
+
+### Longer context on 16 GB GPUs (Flash Attention + `q8_0` KV cache)
+
+A `q8_0` KV cache roughly halves KV-cache VRAM compared with the default `f16` cache, and quantized V caches need Flash Attention. `studio models setup` writes LM Studio per-model default load configs under `~/.lmstudio/.internal/user-concrete-model-default-config/<repo>/<file>.gguf.json` for catalog models that declare `flash_attention` and `kv_cache` (currently the 16 GB tier), preserving any other keys already in those files. `--dry-run` shows which files would be created or updated. Override the folder with `LMSTUDIO_MODEL_CONFIG_DIR`. The new defaults apply the next time each model is loaded.
+
+Verified on a 16 GB laptop GPU with Flash Attention, `q8_0` KV cache, and `--parallel 1`:
+
+| Role | Model | Context window | Speed | Free VRAM after loading |
+| --- | --- | --- | --- | --- |
+| `agent` | Devstral Small 2 24B Instruct (Q3_K_M) | `32768` | ~18 tok/s on long prompts, ~20-31 tok/s on short ones | ~0.7-0.9 GB |
+| `code` | Qwen3 14B (Q4_K_M) | `49152` | ~28 tok/s | ~1.8 GB |
+| `fast` | gpt-oss 20B (MXFP4) | `65536` | ~87 tok/s | ~2.3 GB |
+
+Without a quantized KV cache, Devstral Small 2 24B (Q3_K_M) only fits a 16K context on 16 GB GPUs, and 24K+ can run out of memory allocating compute buffers. With `q8_0`, 36K-40K left too little headroom and 49K ran out of KV-cache memory, so 32K is the safe ceiling.
+
+### `pi` auto-compaction and context errors
+
+`pi` reserves `reserveTokens` (default `16384`) of the context window for output and auto-compacts when the conversation passes `contextWindow - reserveTokens`. It only summarizes history older than `keepRecentTokens` (default `20000`). On a small window such as 16K, that default is larger than the whole window, so compaction never runs and `pi` can shrink the reply budget until the request fails (for example `max_completion_tokens: 1`).
+
+`studio models setup` merges this into `~/.pi/agent/settings.json` (backing it up first and preserving unrelated settings; path override `PI_SETTINGS_JSON`):
+
+```json
+"compaction": {
+  "enabled": true,
+  "reserveTokens": 16384,
+  "keepRecentTokens": 8000
+}
+```
+
+These values are used when every `lmstudio` model in `~/.pi/agent/models.json` has a window of at least 32K, or all windows are equal. Smaller windows scale down (`reserveTokens` = half the window, `keepRecentTokens` = a quarter, never above `16384`/`8000`). When the configured models have different window sizes, the global values stay at `16384`/`8000` and each model gets its own entry under `compaction.modelOverrides` keyed `lmstudio/<model-id>`, sized for that model's window.
+
+### `pi` role-alternation errors (Jinja template 500)
+
+Some chat templates, such as Devstral's, require conversation roles to strictly alternate between `user` and `assistant` (apart from tool calls and results). If a request fails, `pi` can drop the empty assistant reply, and sending another prompt (or typing `--continue` into the chat) stacks `user` messages, so every retry fails with `Jinja Exception: ... conversation roles must alternate user and assistant roles`. If this happens:
+
+- Do not send more messages on top of the error. Quit `pi` first.
+- Resume the session with the flag, not a chat message: `pi -c` (same as `pi --continue`), optionally with `--model <provider>/<model-id>`.
+- If the error persists, the saved session history still has stacked or missing turns and needs repair (restore the missing assistant turn or trim back to the last good assistant turn) before resuming.
 
 ### Configuration (environment variables)
 
@@ -117,6 +155,8 @@ Local AI Studio prevents this automatically:
 | `COMFY_URL` | `STUDIO_COMFY_URL`, else `http://127.0.0.1:8188` | ComfyUI API address used to free ComfyUI VRAM before switching LLMs |
 | `LMSTUDIO_MODELS_DIR` | `~/.lmstudio/models` | LM Studio models folder where downloaded repos are symlinked |
 | `PI_MODELS_JSON` | `~/.pi/agent/models.json` | `pi` models configuration updated by `studio models setup` |
+| `PI_SETTINGS_JSON` | `settings.json` next to `PI_MODELS_JSON` | `pi` settings file whose `compaction` block `studio models setup` tunes |
+| `LMSTUDIO_MODEL_CONFIG_DIR` | `~/.lmstudio/.internal/user-concrete-model-default-config` | LM Studio per-model default load configs written by `studio models setup` |
 | `STUDIO_ROUTING_CONFIG` | `~/.config/local-ai-studio/models.json` | Role-to-model routing file written by `studio models setup` |
 | `STUDIO_PI_MODEL` | unset (interactive picker or `auto`) | Default `--model` for `studio game` (`auto`, `agent`, `code`, `fast`, `heavy`, `keep`, or model ID) |
 | `STUDIO_PI_THINKING` | model default (`low` for reasoning, `off` for non-reasoning) | Default `--thinking` level for `pi` in `studio game` |

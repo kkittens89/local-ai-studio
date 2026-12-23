@@ -26,6 +26,23 @@ def get_pi_models_json() -> Path:
     return Path(os.environ.get("PI_MODELS_JSON", str(HOME / ".pi/agent/models.json"))).expanduser()
 
 
+def get_pi_settings_json() -> Path:
+    env = os.environ.get("PI_SETTINGS_JSON")
+    if env:
+        return Path(env).expanduser()
+    return get_pi_models_json().parent / "settings.json"
+
+
+def get_lmstudio_model_config_dir() -> Path:
+    """LM Studio per-model default load settings (one JSON per GGUF, keyed by <repo>/<file>.gguf)."""
+    return Path(
+        os.environ.get(
+            "LMSTUDIO_MODEL_CONFIG_DIR",
+            str(HOME / ".lmstudio/.internal/user-concrete-model-default-config"),
+        )
+    ).expanduser()
+
+
 def get_routing_config_path() -> Path:
     return Path(
         os.environ.get("STUDIO_ROUTING_CONFIG", str(HOME / ".config/local-ai-studio/models.json"))
@@ -533,6 +550,181 @@ def _download_gguf(url: str, dest: Path) -> None:
     print(f"Verified GGUF: {dest} ({dest.stat().st_size / 1e9:.2f} GB)")
 
 
+# ---------------------------------------------------------------------------
+# LM Studio per-model defaults: Flash Attention + quantized KV cache
+# ---------------------------------------------------------------------------
+
+KV_CACHE_TYPES = ("f16", "f32", "q8_0", "q4_0")
+
+
+def _lmstudio_load_fields(model: dict[str, Any]) -> list[dict[str, Any]]:
+    """Load-config fields for a catalog model, in LM Studio's stored format.
+
+    Catalog keys (both optional): "flash_attention": true/false, "kv_cache": "q8_0".
+    Returns [] when the catalog entry opts into neither.
+    """
+    fields: list[dict[str, Any]] = []
+    if model.get("flash_attention"):
+        fields.append({"key": "llm.load.flashAttention", "value": "on"})
+    kv = str(model.get("kv_cache") or "").strip().lower()
+    if kv and kv in KV_CACHE_TYPES and kv not in ("f16", "f32"):
+        fields.append({"key": "llm.load.llama.kCacheQuantizationType", "value": {"checked": True, "value": kv}})
+        fields.append({"key": "llm.load.llama.vCacheQuantizationType", "value": {"checked": True, "value": kv}})
+    if model.get("flash_attention"):
+        # Quantized V cache requires Flash Attention in llama.cpp.
+        fields.append({"key": "llm.load.llama.flashAttention", "value": True})
+    return fields
+
+
+def _merge_lmstudio_model_config(
+    existing: dict[str, Any], fields: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Overlay load fields onto an existing per-model config, preserving every other key."""
+    cfg = json.loads(json.dumps(existing)) if isinstance(existing, dict) and existing else {}
+    cfg.setdefault("preset", "")
+    op = cfg.setdefault("operation", {})
+    if isinstance(op, dict):
+        op.setdefault("fields", [])
+    load = cfg.setdefault("load", {})
+    if not isinstance(load, dict):
+        load = {}
+        cfg["load"] = load
+    cur = load.get("fields")
+    if not isinstance(cur, list):
+        cur = []
+    by_key = {f.get("key"): i for i, f in enumerate(cur) if isinstance(f, dict)}
+    for f in fields:
+        if f["key"] in by_key:
+            cur[by_key[f["key"]]] = json.loads(json.dumps(f))
+        else:
+            by_key[f["key"]] = len(cur)
+            cur.append(json.loads(json.dumps(f)))
+    load["fields"] = cur
+    return cfg
+
+
+def _plan_lmstudio_model_configs(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    base = get_lmstudio_model_config_dir()
+    plan: list[dict[str, Any]] = []
+    for m in models:
+        fields = _lmstudio_load_fields(m)
+        if not fields:
+            continue
+        path = base / m["repo"] / f"{m['filename']}.json"
+        existing: dict[str, Any] = {}
+        if path.is_file():
+            try:
+                existing = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                existing = {}
+        merged = _merge_lmstudio_model_config(existing, fields)
+        plan.append(
+            {
+                "model": m,
+                "path": path,
+                "existed": path.is_file(),
+                "merged": merged,
+                "changed": merged != existing,
+                "summary": ", ".join(
+                    f"{f['key'].split('llm.load.', 1)[-1]}="
+                    + (f["value"]["value"] if isinstance(f["value"], dict) else str(f["value"]).lower())
+                    for f in fields
+                ),
+            }
+        )
+    return plan
+
+
+# ---------------------------------------------------------------------------
+# pi auto-compaction settings
+# ---------------------------------------------------------------------------
+
+PI_COMPACTION_RESERVE = 16384
+PI_COMPACTION_KEEP_RECENT = 8000
+
+
+def _compaction_values_for_window(window: int) -> tuple[int, int]:
+    """(reserveTokens, keepRecentTokens) sized so compaction fires well before the window fills.
+
+    pi auto-compacts at contextWindow - reserveTokens, and can only summarize history older
+    than keepRecentTokens. With pi's default keepRecentTokens (20000) a <=16K-20K window has
+    nothing it may summarize, so compaction is skipped and replies get squeezed to 1 token.
+    """
+    window = int(window or 0)
+    if window <= 0:
+        return PI_COMPACTION_RESERVE, PI_COMPACTION_KEEP_RECENT
+    reserve = min(PI_COMPACTION_RESERVE, max(2048, window // 2))
+    keep = min(PI_COMPACTION_KEEP_RECENT, max(1024, window // 4))
+    return reserve, keep
+
+
+def _pi_provider_windows(pi_models: dict[str, Any]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    providers = pi_models.get("providers", {}) if isinstance(pi_models, dict) else {}
+    lm = providers.get("lmstudio", {}) if isinstance(providers, dict) else {}
+    for entry in lm.get("models", []) if isinstance(lm, dict) else []:
+        if isinstance(entry, dict) and entry.get("id") and entry.get("contextWindow"):
+            try:
+                out[str(entry["id"])] = int(entry["contextWindow"])
+            except Exception:
+                pass
+    return out
+
+
+def _build_pi_settings_merged(
+    existing: dict[str, Any],
+    selected_models: list[dict[str, Any]],
+    merged_pi_models: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    merged = json.loads(json.dumps(existing)) if isinstance(existing, dict) and existing else {}
+    comp = merged.setdefault("compaction", {})
+    if not isinstance(comp, dict):
+        comp = {}
+        merged["compaction"] = comp
+
+    windows = _pi_provider_windows(merged_pi_models)
+    for m in selected_models:
+        windows[m["id"]] = int(m["context_window"])
+
+    all_windows = list(windows.values()) or [0]
+    smallest = min(all_windows)
+    reserve, keep = _compaction_values_for_window(smallest)
+
+    changes: list[str] = []
+    if len(set(all_windows)) > 1:
+        # Mixed window sizes: global values sized for the smallest window would make large
+        # windows compact far too early, so keep/raise global values and tune each model.
+        g_reserve = max(int(comp.get("reserveTokens") or 0), PI_COMPACTION_RESERVE)
+        g_keep = max(int(comp.get("keepRecentTokens") or 0), PI_COMPACTION_KEEP_RECENT)
+    else:
+        g_reserve, g_keep = reserve, keep
+    for key, val in (("enabled", True), ("reserveTokens", g_reserve), ("keepRecentTokens", g_keep)):
+        if comp.get(key) != val:
+            changes.append(f"compaction.{key}: {comp.get(key, '<unset>')} -> {val}")
+        comp[key] = val
+
+    overrides = comp.get("modelOverrides")
+    if len(set(all_windows)) > 1 or isinstance(overrides, dict):
+        if not isinstance(overrides, dict):
+            overrides = {}
+            comp["modelOverrides"] = overrides
+        for mid, window in sorted(windows.items()):
+            r, k = _compaction_values_for_window(window)
+            okey = f"lmstudio/{mid}"
+            cur = overrides.get(okey) if isinstance(overrides.get(okey), dict) else {}
+            new = dict(cur)
+            new["reserveTokens"] = r
+            new["keepRecentTokens"] = k
+            if new != cur or okey not in overrides:
+                changes.append(
+                    f"compaction.modelOverrides[{okey}] (window {window}): reserveTokens={r}, keepRecentTokens={k}"
+                )
+            overrides[okey] = new
+    if not changes:
+        changes.append("already up to date")
+    return merged, changes
+
+
 def _symlink_into_lmstudio(repo_storage_dir: Path, lms_models_dir: Path, repo: str) -> str:
     target_link = lms_models_dir / repo
     if target_link.exists() and repo_storage_dir.resolve() == target_link.resolve():
@@ -713,12 +905,25 @@ def cmd_models_setup(args: argparse.Namespace) -> None:
             existing_routing = {}
     new_routing = _build_routing_config(existing_routing, rec["tier"]["id"], storage_dir, selected_by_role)
 
+    lms_cfg_plan = _plan_lmstudio_model_configs(unique_models)
+
+    pi_settings_path = get_pi_settings_json()
+    existing_settings: dict[str, Any] = {}
+    if pi_settings_path.is_file():
+        try:
+            existing_settings = json.loads(pi_settings_path.read_text(encoding="utf-8"))
+        except Exception:
+            existing_settings = {}
+    merged_settings, settings_changes = _build_pi_settings_merged(existing_settings, unique_models, merged_pi)
+
     print(f"=== Local AI Studio — Model Setup {'(DRY RUN)' if args.dry_run else ''} ===")
     print(f"Tier:              {rec['tier']['label']}")
     print(f"Storage folder:    {storage_dir} ({free_gb:.1f} GB free, {needed_gb:.2f} GB needed)")
     print(f"LM Studio dir:     {lms_models_dir}")
     print(f"pi models.json:    {pi_models_path}")
     print(f"Routing config:    {routing_path}")
+    print(f"pi settings.json:  {pi_settings_path}")
+    print(f"LM Studio defaults: {get_lmstudio_model_config_dir()}")
     print()
 
     print("1. Downloads:")
@@ -750,6 +955,19 @@ def cmd_models_setup(args: argparse.Namespace) -> None:
                 f"   - {role:<5} -> {info['model_id']} "
                 f"(ctx={info['context_length']}, maxTokens={info['max_tokens']}, thinking={info['default_thinking']})"
             )
+
+    print("\n5. LM Studio per-model load defaults (Flash Attention + quantized KV cache; other keys preserved):")
+    if lms_cfg_plan:
+        for item in lms_cfg_plan:
+            state = "unchanged" if not item["changed"] else ("update" if item["existed"] else "create")
+            print(f"   - {state:<9} {item['path']}")
+            print(f"     {item['summary']}")
+    else:
+        print("   - (no selected model requests Flash Attention or a quantized KV cache)")
+
+    print("\n6. pi settings.json compaction (preserves unrelated settings):")
+    for ch in settings_changes:
+        print(f"   - {ch}")
 
     if free_gb < needed_gb + 2.0:
         msg = f"Warning: low disk space at {storage_dir} ({free_gb:.1f} GB free vs {needed_gb:.2f} GB needed)."
@@ -791,6 +1009,24 @@ def cmd_models_setup(args: argparse.Namespace) -> None:
     routing_path.parent.mkdir(parents=True, exist_ok=True)
     routing_path.write_text(json.dumps(new_routing, indent=2) + "\n", encoding="utf-8")
     print(f"Saved routing config: {routing_path}")
+    for item in lms_cfg_plan:
+        if not item["changed"]:
+            continue
+        item["path"].parent.mkdir(parents=True, exist_ok=True)
+        item["path"].write_text(json.dumps(item["merged"], indent=2) + "\n", encoding="utf-8")
+        print(f"{'Updated' if item['existed'] else 'Created'} LM Studio model defaults: {item['path']}")
+
+    if merged_settings != existing_settings or not pi_settings_path.is_file():
+        pi_settings_path.parent.mkdir(parents=True, exist_ok=True)
+        if pi_settings_path.is_file():
+            ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+            bak = pi_settings_path.with_name(f"{pi_settings_path.name}.bak-{ts}")
+            shutil.copy2(pi_settings_path, bak)
+            print(f"Backed up {pi_settings_path} -> {bak}")
+        pi_settings_path.write_text(json.dumps(merged_settings, indent=2) + "\n", encoding="utf-8")
+        print(f"Updated {pi_settings_path}")
+    else:
+        print(f"pi compaction settings already up to date: {pi_settings_path}")
     print("\nSetup complete. Try: studio model list")
 
 
@@ -898,15 +1134,29 @@ def _switch_to_model(target_info: dict[str, Any], dry_run: bool = False) -> None
     ctx = str(target_info.get("context_length") or 32768)
     parallel = _llm_parallel()
 
+    reload_reason = ""
     for m in loaded:
         cur_id = str(m.get("identifier") or "")
         cur_key = str(m.get("modelKey") or "")
         if want_id and (want_id == cur_id or want_id in cur_key or want_key == cur_key):
-            print(f"Already loaded in LM Studio: {cur_id or cur_key}")
-            return
+            loaded_ctx = m.get("contextLength")
+            try:
+                loaded_ctx_int = int(loaded_ctx) if loaded_ctx is not None else None
+            except (TypeError, ValueError):
+                loaded_ctx_int = None
+            if loaded_ctx_int is None or loaded_ctx_int == int(ctx):
+                print(f"Already loaded in LM Studio: {cur_id or cur_key} (ctx {loaded_ctx_int or '?'})")
+                return
+            reload_reason = (
+                f"{cur_id or cur_key} is loaded with context {loaded_ctx_int}, "
+                f"but {ctx} was requested; reloading"
+            )
+            print(reload_reason + (" (dry-run)" if dry_run else "") + ".")
+            break
 
     if dry_run:
-        print(f"[dry-run] Would load {want_key} (id={want_id}, --gpu max --context-length {ctx} --parallel {parallel})")
+        verb = "reload" if reload_reason else "load"
+        print(f"[dry-run] Would {verb} {want_key} (id={want_id}, --gpu max --context-length {ctx} --parallel {parallel})")
         return
 
     lms_bin = find_lms_bin()

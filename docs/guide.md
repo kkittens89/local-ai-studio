@@ -22,9 +22,15 @@ studio free                                             # Free GPU VRAM when don
 ## Hardware-Matched Coding Models
 Run `studio models recommend` to detect your GPU VRAM, system RAM, and storage drives, and see the best coding models for your machine (`agent`, `code`, `fast`, and `heavy` roles).
 
-Run `studio models setup --role all` when you are ready to download them onto a secondary storage drive, symlink them into LM Studio, and wire them into `~/.pi/agent/models.json` with `maxTokens: 16384` (preventing reasoning models from truncating mid-thought).
+Run `studio models setup --role all` when you are ready to download them onto a secondary storage drive, symlink them into LM Studio, and wire them into `~/.pi/agent/models.json` with VRAM-safe `contextWindow`/`maxTokens` values (preventing reasoning models from truncating mid-thought). It also enables Flash Attention + `q8_0` KV cache defaults in LM Studio for models that support longer context that way, and tunes `pi`'s auto-compaction in `~/.pi/agent/settings.json` (`compaction.keepRecentTokens: 8000`, `reserveTokens: 16384`), so `pi` compacts instead of failing with context errors. Use `--dry-run` to preview every file it would change.
 
-`studio model use`, `studio model auto`, and `studio model restore` load models with `--parallel 1` (override with `STUDIO_LLM_PARALLEL`) and first ask a running ComfyUI to free its VRAM, so the LLM gets the whole GPU. On 16 GB GPUs, Devstral Small 2 24B (Q3_K_M) uses a 16K context window, which fits safely; 24K+ can run out of memory.
+`studio model use`, `studio model auto`, and `studio model restore` load models with `--parallel 1` (override with `STUDIO_LLM_PARALLEL`) and first ask a running ComfyUI to free its VRAM, so the LLM gets the whole GPU. If the model is already loaded at a different context length, it is reloaded at the configured one.
+
+On 16 GB GPUs with Flash Attention and a `q8_0` KV cache: Devstral Small 2 24B (Q3_K_M) uses a 32K context (~18-31 tok/s), Qwen3 14B (Q4_K_M) 48K (~28 tok/s), and gpt-oss 20B (MXFP4) 64K (~87 tok/s). Without the `q8_0` KV cache, Devstral only fits 16K safely.
+
+## pi Context Errors
+- Context error / `max_completion_tokens: 1`: make sure `~/.pi/agent/settings.json` has `compaction` enabled with `keepRecentTokens` well below the model's context window (re-run `studio models setup --role all`), then restart `pi`.
+- `Jinja Exception: ... roles must alternate user and assistant roles`: don't type more prompts after the error. Quit `pi`, resume with `pi -c` (`--continue` is a flag, not a chat message), and if it still fails the session history needs the missing assistant turn restored.
 
 ## Where Your Files Go
 - Images: `~/AI-Studio/images/`
