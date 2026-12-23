@@ -1,0 +1,1123 @@
+#!/usr/bin/env python3
+"""Hardware-aware local LLM advisor, downloader, and LM Studio + pi router."""
+import argparse
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+HOME = Path.home()
+SHARE_DIR = HOME / ".local/share/local-ai-studio"
+STATE_DIR = HOME / ".local/state/local-ai-studio"
+
+
+def get_lmstudio_models_dir() -> Path:
+    return Path(os.environ.get("LMSTUDIO_MODELS_DIR", str(HOME / ".lmstudio/models"))).expanduser()
+
+
+def get_pi_models_json() -> Path:
+    return Path(os.environ.get("PI_MODELS_JSON", str(HOME / ".pi/agent/models.json"))).expanduser()
+
+
+def get_routing_config_path() -> Path:
+    return Path(
+        os.environ.get("STUDIO_ROUTING_CONFIG", str(HOME / ".config/local-ai-studio/models.json"))
+    ).expanduser()
+
+
+def get_prev_model_state_path() -> Path:
+    return Path(
+        os.environ.get("STUDIO_STATE_DIR", str(STATE_DIR))
+    ).expanduser() / "previous_llm.json"
+
+
+def get_lmstudio_base_url() -> str:
+    raw = os.environ.get("STUDIO_LLM_URL", "http://127.0.0.1:1234/v1/models").rstrip("/")
+    if raw.endswith("/models"):
+        return raw[: -len("/models")]
+    if raw.endswith("/v1"):
+        return raw
+    return f"{raw}/v1"
+
+
+def find_catalog_path() -> Path:
+    env = os.environ.get("STUDIO_MODELS_CATALOG")
+    if env:
+        return Path(env).expanduser()
+    here = Path(__file__).resolve().parent
+    for cand in (
+        here / "data" / "models_catalog.json",
+        here.parent / "data" / "models_catalog.json",
+        SHARE_DIR / "data" / "models_catalog.json",
+    ):
+        if cand.is_file():
+            return cand
+    return SHARE_DIR / "data" / "models_catalog.json"
+
+
+def load_catalog() -> dict[str, Any]:
+    path = find_catalog_path()
+    if not path.is_file():
+        raise FileNotFoundError(f"Model catalog not found at {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def find_lms_bin() -> str | None:
+    found = shutil.which("lms")
+    if found:
+        return found
+    cand = HOME / ".lmstudio/bin/lms"
+    return str(cand) if cand.is_file() and os.access(cand, os.X_OK) else None
+
+
+def _detect_gpu() -> dict[str, Any]:
+    # 1. NVIDIA via nvidia-smi
+    if shutil.which("nvidia-smi"):
+        try:
+            out = subprocess.check_output(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=name,memory.total,memory.free",
+                    "--format=csv,noheader,nounits",
+                ],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            ).strip()
+            gpus = []
+            for line in out.splitlines():
+                parts = [p.strip() for p in line.split(",")]
+                if len(parts) >= 3:
+                    name = parts[0]
+                    total_mib = float(parts[1])
+                    free_mib = float(parts[2])
+                    gpus.append(
+                        {
+                            "name": name,
+                            "vram_gb": round(total_mib / 1024.0, 1),
+                            "vram_free_gb": round(free_mib / 1024.0, 1),
+                        }
+                    )
+            if gpus:
+                primary = max(gpus, key=lambda g: g["vram_gb"])
+                total_vram = round(sum(g["vram_gb"] for g in gpus), 1)
+                return {
+                    "vendor": "nvidia",
+                    "name": primary["name"],
+                    "vram_gb": primary["vram_gb"],
+                    "vram_free_gb": primary["vram_free_gb"],
+                    "gpu_count": len(gpus),
+                    "total_vram_gb": total_vram,
+                    "unified_memory": False,
+                }
+        except Exception:
+            pass
+
+    # 2. AMD via rocm-smi or Linux sysfs
+    if shutil.which("rocm-smi"):
+        try:
+            out = subprocess.check_output(
+                ["rocm-smi", "--showmeminfo", "vram", "--json"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            data = json.loads(out)
+            best_total = 0.0
+            best_free = 0.0
+            for card_info in data.values():
+                if not isinstance(card_info, dict):
+                    continue
+                total_b = float(card_info.get("VRAM Total Memory (B)", 0) or 0)
+                used_b = float(card_info.get("VRAM Total Used Memory (B)", 0) or 0)
+                if total_b > best_total:
+                    best_total = total_b
+                    best_free = max(0.0, total_b - used_b)
+            if best_total > 0:
+                return {
+                    "vendor": "amd",
+                    "name": "AMD ROCm GPU",
+                    "vram_gb": round(best_total / (1024**3), 1),
+                    "vram_free_gb": round(best_free / (1024**3), 1),
+                    "gpu_count": 1,
+                    "total_vram_gb": round(best_total / (1024**3), 1),
+                    "unified_memory": False,
+                }
+        except Exception:
+            pass
+
+    drm_cards = sorted(Path("/sys/class/drm").glob("card*/device/mem_info_vram_total"))
+    for total_file in drm_cards:
+        try:
+            total_b = int(total_file.read_text().strip())
+            if total_b > 0:
+                used_file = total_file.with_name("mem_info_vram_used")
+                used_b = int(used_file.read_text().strip()) if used_file.exists() else 0
+                return {
+                    "vendor": "amd",
+                    "name": "AMD GPU (sysfs)",
+                    "vram_gb": round(total_b / (1024**3), 1),
+                    "vram_free_gb": round(max(0, total_b - used_b) / (1024**3), 1),
+                    "gpu_count": 1,
+                    "total_vram_gb": round(total_b / (1024**3), 1),
+                    "unified_memory": False,
+                }
+        except Exception:
+            continue
+
+    # 3. macOS Apple Silicon unified memory
+    if platform.system() == "Darwin":
+        try:
+            mem_b = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=3).strip())
+            chip = subprocess.check_output(
+                ["sysctl", "-n", "machdep.cpu.brand_string"], text=True, timeout=3
+            ).strip()
+            usable_gb = round((mem_b / (1024**3)) * 0.75, 1)
+            return {
+                "vendor": "apple",
+                "name": chip or "Apple Silicon (Unified Memory)",
+                "vram_gb": usable_gb,
+                "vram_free_gb": None,
+                "gpu_count": 1,
+                "total_vram_gb": usable_gb,
+                "unified_memory": True,
+            }
+        except Exception:
+            pass
+
+    return {
+        "vendor": "cpu",
+        "name": "CPU only (no discrete GPU detected)",
+        "vram_gb": 0.0,
+        "vram_free_gb": 0.0,
+        "gpu_count": 0,
+        "total_vram_gb": 0.0,
+        "unified_memory": False,
+    }
+
+
+def _detect_ram() -> dict[str, float]:
+    meminfo = Path("/proc/meminfo")
+    if meminfo.is_file():
+        total_kb = 0
+        avail_kb = 0
+        for line in meminfo.read_text(errors="replace").splitlines():
+            if line.startswith("MemTotal:"):
+                total_kb = int(line.split()[1])
+            elif line.startswith("MemAvailable:"):
+                avail_kb = int(line.split()[1])
+        if total_kb > 0:
+            return {
+                "total_gb": round(total_kb / (1024**2), 1),
+                "available_gb": round(avail_kb / (1024**2), 1),
+            }
+    if platform.system() == "Darwin":
+        try:
+            mem_b = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=3).strip())
+            return {"total_gb": round(mem_b / (1024**3), 1), "available_gb": round((mem_b / (1024**3)) * 0.5, 1)}
+        except Exception:
+            pass
+    return {"total_gb": 0.0, "available_gb": 0.0}
+
+
+def _detect_storage_drives() -> list[dict[str, Any]]:
+    drives: list[dict[str, Any]] = []
+    seen_devs: set[str] = set()
+    skip_prefixes = ("/boot", "/efi", "/snap", "/run/user", "/var/lib/docker", "/proc", "/sys", "/dev")
+    home_str = str(HOME.resolve())
+
+    try:
+        out = subprocess.check_output(
+            [
+                "df",
+                "-PB1",
+                "-x", "tmpfs",
+                "-x", "devtmpfs",
+                "-x", "squashfs",
+                "-x", "overlay",
+                "-x", "proc",
+                "-x", "sysfs",
+                "-x", "cgroup2",
+                "-x", "efivarfs",
+                "-x", "tracefs",
+                "-x", "debugfs",
+                "-x", "fuse.portal",
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        lines = out.splitlines()[1:]
+        for line in lines:
+            parts = line.split(None, 5)
+            if len(parts) < 6:
+                continue
+            dev, size_s, _used_s, avail_s, _pct, mount = parts
+            if not dev.startswith("/"):
+                continue
+            if any(mount == p or mount.startswith(p + "/") for p in skip_prefixes):
+                continue
+            if dev in seen_devs:
+                continue
+            if not os.path.isdir(mount) or not os.access(mount, os.W_OK):
+                if mount == "/" and os.access(home_str, os.W_OK):
+                    pass
+                else:
+                    continue
+            seen_devs.add(dev)
+            total_gb = round(int(size_s) / 1e9, 1)
+            free_gb = round(int(avail_s) / 1e9, 1)
+            is_home = home_str == mount or home_str.startswith((mount.rstrip("/") + "/"))
+            is_external = any(mount.startswith(p) for p in ("/run/media/", "/media/", "/mnt/", "/Volumes/"))
+            drives.append(
+                {
+                    "device": dev,
+                    "mount": mount,
+                    "total_gb": total_gb,
+                    "free_gb": free_gb,
+                    "is_home": is_home,
+                    "is_external": is_external,
+                }
+            )
+    except Exception:
+        pass
+
+    if not drives:
+        try:
+            usage = shutil.disk_usage(HOME)
+            drives.append(
+                {
+                    "device": "home",
+                    "mount": str(HOME),
+                    "total_gb": round(usage.total / 1e9, 1),
+                    "free_gb": round(usage.free / 1e9, 1),
+                    "is_home": True,
+                    "is_external": False,
+                }
+            )
+        except Exception:
+            pass
+
+    drives.sort(key=lambda d: (d["free_gb"], d["is_external"]), reverse=True)
+    return drives
+
+
+def suggest_storage_dir(drives: list[dict[str, Any]]) -> str:
+    home_free = 0.0
+    for d in drives:
+        if d["is_home"]:
+            home_free = max(home_free, d["free_gb"])
+    for d in drives:
+        if not d["is_home"] and d["free_gb"] >= 50.0 and d["free_gb"] > home_free:
+            return str(Path(d["mount"]) / "AI" / "lmstudio-models")
+    return str(get_lmstudio_models_dir())
+
+
+def detect_hardware(
+    vram_override_gb: float | None = None,
+    ram_override_gb: float | None = None,
+) -> dict[str, Any]:
+    gpu = _detect_gpu()
+    ram = _detect_ram()
+    drives = _detect_storage_drives()
+
+    if vram_override_gb is not None:
+        gpu = dict(gpu)
+        gpu["vram_gb"] = float(vram_override_gb)
+        gpu["total_vram_gb"] = float(vram_override_gb)
+        gpu["name"] = f"Override ({vram_override_gb:g} GB VRAM)"
+        gpu["override"] = True
+    if ram_override_gb is not None:
+        ram = dict(ram)
+        ram["total_gb"] = float(ram_override_gb)
+        ram["override"] = True
+
+    return {
+        "os": platform.system(),
+        "cpu_cores": os.cpu_count() or 1,
+        "gpu": gpu,
+        "ram": ram,
+        "storage_drives": drives,
+        "suggested_storage_dir": suggest_storage_dir(drives),
+    }
+
+
+def select_tier(hw: dict[str, Any], catalog: dict[str, Any]) -> dict[str, Any]:
+    vram = float(hw["gpu"].get("vram_gb") or 0.0)
+    tiers = sorted(catalog["tiers"], key=lambda t: t["min_vram_gb"])
+    chosen = tiers[0]
+    for tier in tiers:
+        if vram >= tier["min_vram_gb"]:
+            chosen = tier
+    return chosen
+
+
+def detect_installed_models() -> dict[str, Any]:
+    """Read-only scan of local GGUF files in LMSTUDIO_MODELS_DIR and lms ls --json."""
+    lms_dir = get_lmstudio_models_dir()
+    gguf_files: set[str] = set()
+    gguf_paths: dict[str, str] = {}
+    if lms_dir.is_dir():
+        for root, _dirs, files in os.walk(lms_dir, followlinks=True):
+            for fname in files:
+                if fname.lower().endswith(".gguf"):
+                    gguf_files.add(fname)
+                    gguf_paths[fname] = str(Path(root) / fname)
+
+    lms_keys: set[str] = set()
+    lms_bin = find_lms_bin()
+    if lms_bin:
+        try:
+            proc = subprocess.run([lms_bin, "ls", "--json"], capture_output=True, text=True, timeout=8)
+            if proc.returncode == 0 and proc.stdout.strip():
+                for item in json.loads(proc.stdout):
+                    for k in ("modelKey", "path", "identifier"):
+                        val = item.get(k)
+                        if val:
+                            lms_keys.add(str(val))
+                            lms_keys.add(Path(str(val)).name)
+        except Exception:
+            pass
+
+    return {
+        "lmstudio_models_dir": str(lms_dir),
+        "gguf_files": gguf_files,
+        "gguf_paths": gguf_paths,
+        "lms_keys": lms_keys,
+    }
+
+
+def is_model_installed(model: dict[str, Any], installed: dict[str, Any]) -> bool:
+    fname = model["filename"]
+    if fname in installed["gguf_files"]:
+        return True
+    if fname in installed["lms_keys"] or model["id"] in installed["lms_keys"]:
+        return True
+    return False
+
+
+def build_recommendation(
+    vram_override_gb: float | None = None,
+    ram_override_gb: float | None = None,
+) -> dict[str, Any]:
+    catalog = load_catalog()
+    hw = detect_hardware(vram_override_gb=vram_override_gb, ram_override_gb=ram_override_gb)
+    tier = select_tier(hw, catalog)
+    installed = detect_installed_models()
+
+    role_recs: dict[str, dict[str, Any]] = {}
+    total_download_gb = 0.0
+    missing_download_gb = 0.0
+    seen_files: set[str] = set()
+
+    for role, model_key in tier["roles"].items():
+        m = dict(catalog["models"][model_key])
+        m["catalog_key"] = model_key
+        m["role"] = role
+        m["role_description"] = catalog["roles"].get(role, "")
+        m["installed"] = is_model_installed(m, installed)
+        if m["installed"] and m["filename"] in installed["gguf_paths"]:
+            m["installed_path"] = installed["gguf_paths"][m["filename"]]
+        role_recs[role] = m
+        if m["filename"] not in seen_files:
+            seen_files.add(m["filename"])
+            total_download_gb += float(m["size_gb"])
+            if not m["installed"]:
+                missing_download_gb += float(m["size_gb"])
+
+    vram_gb = float(hw["gpu"].get("vram_gb") or 0.0)
+    cpu_note = None
+    if vram_gb <= 0.0:
+        cpu_note = (
+            "No discrete GPU detected; showing compact 8 GB-tier models suitable for CPU/RAM offload. "
+            "Pass --vram-gb N to preview recommendations for a specific GPU."
+        )
+
+    return {
+        "hardware": hw,
+        "tier": {
+            "id": tier["id"],
+            "label": tier["label"],
+            "summary": tier["summary"],
+            "media": tier["media"],
+        },
+        "cpu_note": cpu_note,
+        "recommendations": role_recs,
+        "total_size_gb": round(total_download_gb, 2),
+        "missing_download_gb": round(missing_download_gb, 2),
+    }
+
+
+def _print_recommendation(rec: dict[str, Any]) -> None:
+    hw = rec["hardware"]
+    gpu = hw["gpu"]
+    ram = hw["ram"]
+    tier = rec["tier"]
+
+    print("=== Local AI Studio — Hardware & Model Recommendations ===")
+    vram_str = f"{gpu['vram_gb']} GB VRAM" if gpu["vram_gb"] > 0 else "CPU only"
+    if gpu.get("vram_free_gb") is not None and gpu["vram_gb"] > 0 and not gpu.get("override"):
+        vram_str += f" ({gpu['vram_free_gb']} GB free)"
+    print(f"GPU:      {gpu['name']} — {vram_str}")
+    print(f"RAM:      {ram['total_gb']} GB total ({ram['available_gb']} GB available) | CPU: {hw['cpu_cores']} cores")
+
+    drives = hw["storage_drives"][:3]
+    if drives:
+        drive_parts = [f"{d['mount']} ({d['free_gb']} GB free)" for d in drives]
+        print(f"Storage:  {', '.join(drive_parts)}")
+    print(f"Suggested model folder: {hw['suggested_storage_dir']}")
+    print()
+    print(f"Matched Tier: {tier['label']}")
+    print(f"  {tier['summary']}")
+    if rec.get("cpu_note"):
+        print(f"  Note: {rec['cpu_note']}")
+    print()
+    print("Recommended Coding LLMs:")
+    for role, m in rec["recommendations"].items():
+        status = "INSTALLED" if m["installed"] else f"download {m['size_gb']:.2f} GB"
+        think = f"thinking={m['default_thinking']}"
+        print(f"  [{role:<5}] {m['name']}  ({status})")
+        print(
+            f"          id: {m['id']} | ctx: {m['context_window']} | maxTokens: {m['max_tokens']} | {think}"
+        )
+        print(f"          {m['notes']}")
+    print()
+    print("Image & Video Generation Fit:")
+    print(f"  Images (Z-Image-Turbo): {tier['media']['image']}")
+    print(f"  Video  (Wan 2.2 14B):   {tier['media']['video']}")
+    print()
+    print(
+        f"Total set size: {rec['total_size_gb']:.2f} GB "
+        f"({rec['missing_download_gb']:.2f} GB not yet downloaded)"
+    )
+    print("Next step: studio models setup --role all --dry-run")
+
+
+def cmd_models_recommend(args: argparse.Namespace) -> None:
+    rec = build_recommendation(vram_override_gb=args.vram_gb, ram_override_gb=args.ram_gb)
+    if args.json:
+        print(json.dumps(rec, indent=2))
+    else:
+        _print_recommendation(rec)
+
+
+def _verify_gguf_header(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size < 1024:
+        return False
+    with open(path, "rb") as f:
+        return f.read(4) == b"GGUF"
+
+
+def _download_gguf(url: str, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if _verify_gguf_header(dest):
+        print(f"Already downloaded & verified: {dest}")
+        return
+    part = dest.with_suffix(dest.suffix + ".part")
+    curl_bin = shutil.which("curl")
+    if not curl_bin:
+        raise RuntimeError("curl is required for resumable model downloads.")
+    print(f"Downloading {dest.name} -> {dest}")
+    subprocess.run([curl_bin, "-fSL", "-C", "-", "-o", str(part), url], check=True)
+    if not _verify_gguf_header(part):
+        part.unlink(missing_ok=True)
+        raise RuntimeError(f"Downloaded file failed GGUF magic header verification: {dest.name}")
+    part.replace(dest)
+    print(f"Verified GGUF: {dest} ({dest.stat().st_size / 1e9:.2f} GB)")
+
+
+def _symlink_into_lmstudio(repo_storage_dir: Path, lms_models_dir: Path, repo: str) -> str:
+    target_link = lms_models_dir / repo
+    if target_link.exists() and repo_storage_dir.resolve() == target_link.resolve():
+        return f"same-dir ({target_link})"
+    target_link.parent.mkdir(parents=True, exist_ok=True)
+    if target_link.is_symlink():
+        if target_link.resolve() == repo_storage_dir.resolve():
+            return f"unchanged symlink ({target_link} -> {repo_storage_dir})"
+        target_link.unlink()
+    elif target_link.exists():
+        return f"kept existing directory ({target_link})"
+    target_link.symlink_to(repo_storage_dir)
+    return f"linked ({target_link} -> {repo_storage_dir})"
+
+
+def _build_pi_models_merged(
+    existing: dict[str, Any], selected_models: list[dict[str, Any]]
+) -> tuple[dict[str, Any], list[str]]:
+    merged = json.loads(json.dumps(existing)) if existing else {}
+    providers = merged.setdefault("providers", {})
+    lm = providers.setdefault("lmstudio", {})
+    lm.setdefault("baseUrl", get_lmstudio_base_url())
+    lm.setdefault("api", "openai-completions")
+    lm.setdefault("apiKey", "lm-studio")
+    models_list: list[dict[str, Any]] = lm.setdefault("models", [])
+
+    by_id = {m.get("id"): idx for idx, m in enumerate(models_list) if isinstance(m, dict) and m.get("id")}
+    changes: list[str] = []
+    seen_ids: set[str] = set()
+
+    for m in selected_models:
+        mid = m["id"]
+        if mid in seen_ids:
+            continue
+        seen_ids.add(mid)
+        entry = {
+            "id": mid,
+            "name": m["name"],
+            "reasoning": bool(m["reasoning"]),
+            "input": ["text"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+            "contextWindow": int(m["context_window"]),
+            "maxTokens": int(m["max_tokens"]),
+        }
+        if mid in by_id:
+            models_list[by_id[mid]] = entry
+            changes.append(
+                f"update {mid} (ctx={entry['contextWindow']}, maxTokens={entry['maxTokens']}, reasoning={entry['reasoning']})"
+            )
+        else:
+            models_list.append(entry)
+            changes.append(
+                f"add    {mid} (ctx={entry['contextWindow']}, maxTokens={entry['maxTokens']}, reasoning={entry['reasoning']})"
+            )
+
+    return merged, changes
+
+
+def _build_routing_config(
+    existing: dict[str, Any],
+    tier_id: str,
+    storage_dir: Path,
+    selected_by_role: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    cfg = json.loads(json.dumps(existing)) if existing else {}
+    cfg["version"] = 1
+    cfg["tier"] = tier_id
+    cfg["storage_dir"] = str(storage_dir)
+    cfg["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    roles = cfg.setdefault("roles", {})
+    for role, m in selected_by_role.items():
+        roles[role] = {
+            "model_id": m["id"],
+            "lms_key": f"{m['repo']}/{m['filename']}",
+            "name": m["name"],
+            "repo": m["repo"],
+            "filename": m["filename"],
+            "context_length": int(m["context_window"]),
+            "max_tokens": int(m["max_tokens"]),
+            "reasoning": bool(m["reasoning"]),
+            "default_thinking": m["default_thinking"],
+            "path": str(storage_dir / m["repo"] / m["filename"]),
+        }
+    return cfg
+
+
+def _pick_storage_dir_interactive(hw: dict[str, Any]) -> Path:
+    suggested = hw["suggested_storage_dir"]
+    if not sys.stdin.isatty():
+        return Path(suggested).expanduser()
+
+    options = [suggested]
+    for d in hw["storage_drives"]:
+        cand = str(Path(d["mount"]) / "AI" / "lmstudio-models") if not d["is_home"] else str(get_lmstudio_models_dir())
+        if cand not in options:
+            options.append(cand)
+
+    if shutil.which("gum"):
+        try:
+            picked = subprocess.check_output(
+                ["gum", "choose", "--header", "Choose storage folder for GGUF models:", *options, "Custom path..."],
+                text=True,
+            ).strip()
+            if picked == "Custom path...":
+                picked = subprocess.check_output(
+                    ["gum", "input", "--placeholder", suggested, "--prompt", "Model folder: "],
+                    text=True,
+                ).strip()
+            if picked:
+                return Path(picked).expanduser()
+        except Exception:
+            pass
+
+    print("Available storage targets:")
+    for i, opt in enumerate(options, 1):
+        print(f"  {i}. {opt}")
+    ans = input(f"Choose target [1] or enter path (default: {suggested}): ").strip()
+    if not ans:
+        return Path(suggested).expanduser()
+    if ans.isdigit() and 1 <= int(ans) <= len(options):
+        return Path(options[int(ans) - 1]).expanduser()
+    return Path(ans).expanduser()
+
+
+def cmd_models_setup(args: argparse.Namespace) -> None:
+    rec = build_recommendation(vram_override_gb=args.vram_gb, ram_override_gb=args.ram_gb)
+    hw = rec["hardware"]
+    role_recs = rec["recommendations"]
+
+    if args.role == "all":
+        selected_by_role = dict(role_recs)
+    else:
+        if args.role not in role_recs:
+            available = ", ".join(role_recs.keys())
+            raise SystemExit(f"Role '{args.role}' is not defined for tier {rec['tier']['id']}. Available: {available}")
+        selected_by_role = {args.role: role_recs[args.role]}
+
+    if args.dir:
+        storage_dir = Path(args.dir).expanduser()
+    elif args.yes or args.dry_run:
+        storage_dir = Path(hw["suggested_storage_dir"]).expanduser()
+    else:
+        storage_dir = _pick_storage_dir_interactive(hw)
+
+    lms_models_dir = get_lmstudio_models_dir()
+    pi_models_path = get_pi_models_json()
+    routing_path = get_routing_config_path()
+
+    check_path = storage_dir
+    while not check_path.exists() and check_path != check_path.parent:
+        check_path = check_path.parent
+    free_gb = round(shutil.disk_usage(check_path).free / 1e9, 2) if check_path.exists() else 0.0
+
+    unique_models: list[dict[str, Any]] = []
+    seen_files: set[str] = set()
+    needed_gb = 0.0
+    for m in selected_by_role.values():
+        if m["filename"] not in seen_files:
+            seen_files.add(m["filename"])
+            unique_models.append(m)
+            dest = storage_dir / m["repo"] / m["filename"]
+            if not _verify_gguf_header(dest):
+                needed_gb += float(m["size_gb"])
+
+    existing_pi: dict[str, Any] = {}
+    if pi_models_path.is_file():
+        try:
+            existing_pi = json.loads(pi_models_path.read_text(encoding="utf-8"))
+        except Exception:
+            existing_pi = {}
+    merged_pi, pi_changes = _build_pi_models_merged(existing_pi, unique_models)
+
+    existing_routing: dict[str, Any] = {}
+    if routing_path.is_file():
+        try:
+            existing_routing = json.loads(routing_path.read_text(encoding="utf-8"))
+        except Exception:
+            existing_routing = {}
+    new_routing = _build_routing_config(existing_routing, rec["tier"]["id"], storage_dir, selected_by_role)
+
+    print(f"=== Local AI Studio — Model Setup {'(DRY RUN)' if args.dry_run else ''} ===")
+    print(f"Tier:              {rec['tier']['label']}")
+    print(f"Storage folder:    {storage_dir} ({free_gb:.1f} GB free, {needed_gb:.2f} GB needed)")
+    print(f"LM Studio dir:     {lms_models_dir}")
+    print(f"pi models.json:    {pi_models_path}")
+    print(f"Routing config:    {routing_path}")
+    print()
+
+    print("1. Downloads:")
+    for m in unique_models:
+        dest = storage_dir / m["repo"] / m["filename"]
+        status = "already present" if _verify_gguf_header(dest) else f"download {m['size_gb']:.2f} GB"
+        print(f"   - {m['name']} ({status})")
+        print(f"     URL:  {m['url']}")
+        print(f"     Dest: {dest}")
+
+    print("\n2. LM Studio symlinks:")
+    seen_repos: set[str] = set()
+    for m in unique_models:
+        if m["repo"] in seen_repos:
+            continue
+        seen_repos.add(m["repo"])
+        src_repo = storage_dir / m["repo"]
+        dst_link = lms_models_dir / m["repo"]
+        print(f"   - {dst_link} -> {src_repo}")
+
+    print("\n3. pi models.json merge (preserves existing providers & unrelated models):")
+    for ch in pi_changes:
+        print(f"   - {ch}")
+
+    print("\n4. Role routing config:")
+    for role, info in new_routing["roles"].items():
+        if role in selected_by_role:
+            print(
+                f"   - {role:<5} -> {info['model_id']} "
+                f"(ctx={info['context_length']}, maxTokens={info['max_tokens']}, thinking={info['default_thinking']})"
+            )
+
+    if free_gb < needed_gb + 2.0:
+        msg = f"Warning: low disk space at {storage_dir} ({free_gb:.1f} GB free vs {needed_gb:.2f} GB needed)."
+        print(f"\n{msg}", file=sys.stderr)
+        if not args.dry_run and free_gb < needed_gb:
+            raise SystemExit("Aborting: insufficient free disk space.")
+
+    if args.dry_run:
+        print("\nDry run complete — no files were downloaded or modified.")
+        return
+
+    if not args.yes and sys.stdin.isatty():
+        confirm = input("\nProceed with download and integration? [y/N]: ").strip().lower()
+        if confirm not in ("y", "yes"):
+            print("Cancelled.")
+            return
+
+    for m in unique_models:
+        dest = storage_dir / m["repo"] / m["filename"]
+        _download_gguf(m["url"], dest)
+
+    seen_repos.clear()
+    for m in unique_models:
+        if m["repo"] in seen_repos:
+            continue
+        seen_repos.add(m["repo"])
+        res = _symlink_into_lmstudio(storage_dir / m["repo"], lms_models_dir, m["repo"])
+        print(f"LM Studio link: {res}")
+
+    pi_models_path.parent.mkdir(parents=True, exist_ok=True)
+    if pi_models_path.is_file():
+        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        bak = pi_models_path.with_name(f"{pi_models_path.name}.bak-{ts}")
+        shutil.copy2(pi_models_path, bak)
+        print(f"Backed up {pi_models_path} -> {bak}")
+    pi_models_path.write_text(json.dumps(merged_pi, indent=2) + "\n", encoding="utf-8")
+    print(f"Updated {pi_models_path}")
+
+    routing_path.parent.mkdir(parents=True, exist_ok=True)
+    routing_path.write_text(json.dumps(new_routing, indent=2) + "\n", encoding="utf-8")
+    print(f"Saved routing config: {routing_path}")
+    print("\nSetup complete. Try: studio model list")
+
+
+def _load_routing_config() -> dict[str, Any]:
+    path = get_routing_config_path()
+    if path.is_file():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def _get_loaded_lms_models() -> list[dict[str, Any]]:
+    lms_bin = find_lms_bin()
+    if lms_bin:
+        try:
+            proc = subprocess.run([lms_bin, "ps", "--json"], capture_output=True, text=True, timeout=10)
+            if proc.returncode == 0 and proc.stdout.strip():
+                items = json.loads(proc.stdout)
+                if isinstance(items, list):
+                    return [m for m in items if m.get("type", "llm") == "llm"]
+        except Exception:
+            pass
+    try:
+        url = f"{get_lmstudio_base_url()}/models"
+        with urllib.request.urlopen(url, timeout=2) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return [{"identifier": m.get("id", ""), "modelKey": m.get("id", "")} for m in data.get("data", [])]
+    except Exception:
+        return []
+
+
+def _classify_task_role(task: str, available_roles: dict[str, Any]) -> str:
+    text = task.lower()
+    agent_kw = ("godot", "refactor", "build", "game", "agent", "multi-file", "scaffold", "architecture", "scene", "project")
+    fast_kw = ("quick", "fast", "chat", "design", "brainstorm", "idea", "ideas", "summary", "short", "rename")
+    heavy_kw = ("heavy", "deep", "audit", "complex", "security", "math")
+
+    if any(k in text for k in heavy_kw) and "heavy" in available_roles:
+        return "heavy"
+    if any(k in text for k in agent_kw) and "agent" in available_roles:
+        return "agent"
+    if any(k in text for k in fast_kw) and "fast" in available_roles:
+        return "fast"
+    if "code" in available_roles:
+        return "code"
+    return next(iter(available_roles.keys()), "agent")
+
+
+def _resolve_target_model(target: str, routing: dict[str, Any]) -> dict[str, Any]:
+    roles = routing.get("roles", {})
+    if target in roles:
+        info = dict(roles[target])
+        info["role"] = target
+        return info
+    for role, info in roles.items():
+        if info.get("model_id") == target or info.get("lms_key") == target:
+            out = dict(info)
+            out["role"] = role
+            return out
+    return {
+        "role": "custom",
+        "model_id": target,
+        "lms_key": target,
+        "name": target,
+        "context_length": int(os.environ.get("STUDIO_LLM_CTX", "32768")),
+        "default_thinking": os.environ.get("STUDIO_PI_THINKING", "low"),
+        "reasoning": True,
+    }
+
+
+def _switch_to_model(target_info: dict[str, Any], dry_run: bool = False) -> None:
+    loaded = _get_loaded_lms_models()
+    want_id = target_info["model_id"]
+    want_key = target_info.get("lms_key") or want_id
+    ctx = str(target_info.get("context_length") or 32768)
+
+    for m in loaded:
+        cur_id = str(m.get("identifier") or "")
+        cur_key = str(m.get("modelKey") or "")
+        if want_id and (want_id == cur_id or want_id in cur_key or want_key == cur_key):
+            print(f"Already loaded in LM Studio: {cur_id or cur_key}")
+            return
+
+    if dry_run:
+        print(f"[dry-run] Would load {want_key} (id={want_id}, --gpu max --context-length {ctx})")
+        return
+
+    lms_bin = find_lms_bin()
+    if not lms_bin:
+        raise SystemExit("LM Studio CLI ('lms') not found. Install LM Studio or add ~/.lmstudio/bin to PATH.")
+
+    prev_saved = False
+    if loaded:
+        state_path = get_prev_model_state_path()
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        prev_entries = []
+        for m in loaded:
+            key = m.get("modelKey") or m.get("identifier")
+            if key:
+                prev_entries.append(
+                    {
+                        "key": key,
+                        "identifier": m.get("identifier") or key,
+                        "context_length": int(m.get("contextLength") or os.environ.get("STUDIO_LLM_CTX", "32768")),
+                    }
+                )
+        if prev_entries:
+            state_path.write_text(json.dumps(prev_entries, indent=2) + "\n", encoding="utf-8")
+            prev_saved = True
+        subprocess.run([lms_bin, "unload", "--all"], check=False)
+
+    print(f"Loading {target_info.get('name', want_id)} (--gpu max --context-length {ctx})...")
+    cmd = [lms_bin, "load", want_key, "--gpu", "max", "--context-length", ctx, "--yes"]
+    if want_id and want_id != want_key:
+        cmd.extend(["--identifier", want_id])
+    proc = subprocess.run(cmd, check=False)
+    if proc.returncode != 0 and want_key != want_id:
+        subprocess.run(
+            [lms_bin, "load", want_id, "--gpu", "max", "--context-length", ctx, "--yes"],
+            check=True,
+        )
+    elif proc.returncode != 0:
+        raise SystemExit(f"Failed to load model {want_key} via lms.")
+
+    print(f"Active model: {want_id} (ctx {ctx})")
+    if prev_saved:
+        print("Hint: another model was previously loaded. Run 'studio model restore' when finished.")
+
+
+def cmd_model(args: argparse.Namespace) -> None:
+    action = args.action
+    routing = _load_routing_config()
+
+    if action == "list":
+        print("=== Configured Role Routing ===")
+        roles = routing.get("roles", {})
+        if roles:
+            for role, info in roles.items():
+                print(
+                    f"  [{role:<5}] {info['model_id']} "
+                    f"(ctx={info['context_length']}, maxTokens={info['max_tokens']}, thinking={info['default_thinking']})"
+                )
+        else:
+            print("  (not configured yet — run 'studio models recommend' or 'studio models setup')")
+
+        print("\n=== Currently Loaded (LM Studio) ===")
+        loaded = _get_loaded_lms_models()
+        if loaded:
+            for m in loaded:
+                print(f"  * {m.get('identifier') or m.get('modelKey')} (ctx={m.get('contextLength', '?')})")
+        else:
+            print("  (none loaded or LM Studio not running)")
+
+        lms_bin = find_lms_bin()
+        if lms_bin:
+            print("\n=== Installed in LM Studio (lms ls) ===")
+            subprocess.run([lms_bin, "ls"], check=False)
+        return
+
+    if action == "current":
+        loaded = _get_loaded_lms_models()
+        if args.json:
+            print(json.dumps(loaded, indent=2))
+        elif loaded:
+            for m in loaded:
+                print(f"{m.get('identifier') or m.get('modelKey')} (ctx={m.get('contextLength', '?')})")
+        else:
+            print("No LLM currently loaded in LM Studio.")
+        return
+
+    if action == "use":
+        if not args.target:
+            raise SystemExit("Usage: studio model use <role-or-model-id>")
+        target_info = _resolve_target_model(args.target, routing)
+        _switch_to_model(target_info, dry_run=args.dry_run)
+        return
+
+    if action == "auto":
+        task = " ".join(args.task or []).strip() or "general coding"
+        roles = routing.get("roles", {})
+        if not roles:
+            rec = build_recommendation()
+            roles = {
+                r: {
+                    "model_id": m["id"],
+                    "lms_key": f"{m['repo']}/{m['filename']}",
+                    "name": m["name"],
+                    "context_length": m["context_window"],
+                    "default_thinking": m["default_thinking"],
+                }
+                for r, m in rec["recommendations"].items()
+            }
+        chosen_role = _classify_task_role(task, roles)
+        target_info = dict(roles[chosen_role])
+        target_info["role"] = chosen_role
+        print(f"Auto-selected role '{chosen_role}' -> {target_info['model_id']} (for task: {task})")
+        _switch_to_model(target_info, dry_run=args.dry_run)
+        return
+
+    if action == "restore":
+        state_path = get_prev_model_state_path()
+        if not state_path.is_file():
+            print("No previous model state saved.")
+            return
+        prev = json.loads(state_path.read_text(encoding="utf-8"))
+        if not prev:
+            print("Previous model state is empty.")
+            return
+        lms_bin = find_lms_bin()
+        if not lms_bin:
+            raise SystemExit("LM Studio CLI ('lms') not found.")
+        if args.dry_run:
+            print(f"[dry-run] Would restore: {prev}")
+            return
+        subprocess.run([lms_bin, "unload", "--all"], check=False)
+        for item in prev:
+            key = item["key"]
+            ctx = str(item.get("context_length") or os.environ.get("STUDIO_LLM_CTX", "32768"))
+            print(f"Restoring {key} (ctx {ctx})...")
+            subprocess.run([lms_bin, "load", key, "--context-length", ctx, "--yes"], check=False)
+        state_path.unlink(missing_ok=True)
+        print("Restored previous LM Studio model.")
+        return
+
+
+def cmd_helper(args: argparse.Namespace) -> None:
+    if args.helper_cmd == "header":
+        gpu = _detect_gpu()
+        if gpu["vram_gb"] > 0:
+            short_name = re.sub(r"^NVIDIA GeForce ", "", gpu["name"])
+            print(f"{short_name}, {gpu['vram_gb']:g}GB VRAM")
+        else:
+            print("CPU Mode")
+    elif args.helper_cmd == "resolve-game":
+        routing = _load_routing_config()
+        roles = routing.get("roles", {})
+        spec = args.spec or "auto"
+        if spec == "keep":
+            loaded = _get_loaded_lms_models()
+            cur_id = (loaded[0].get("identifier") or loaded[0].get("modelKey")) if loaded else ""
+            out = {"mode": "keep", "model_id": cur_id, "thinking": os.environ.get("STUDIO_PI_THINKING", "low")}
+        elif spec == "auto":
+            role = "agent" if "agent" in roles else (next(iter(roles.keys()), ""))
+            if role:
+                info = roles[role]
+                out = {
+                    "mode": "switch",
+                    "role": role,
+                    "model_id": info["model_id"],
+                    "lms_key": info.get("lms_key", info["model_id"]),
+                    "context_length": info.get("context_length", 32768),
+                    "thinking": info.get("default_thinking", "low"),
+                }
+            else:
+                out = {"mode": "keep", "model_id": "", "thinking": os.environ.get("STUDIO_PI_THINKING", "low")}
+        else:
+            info = _resolve_target_model(spec, routing)
+            out = {
+                "mode": "switch",
+                "role": info.get("role", "custom"),
+                "model_id": info["model_id"],
+                "lms_key": info.get("lms_key", info["model_id"]),
+                "context_length": info.get("context_length", 32768),
+                "thinking": info.get("default_thinking", "low"),
+            }
+        print(json.dumps(out))
+    elif args.helper_cmd == "game-choices":
+        routing = _load_routing_config()
+        roles = routing.get("roles", {})
+        for role, info in roles.items():
+            print(f"{role} — {info['model_id']} (thinking={info.get('default_thinking', 'low')})")
+
+
+def register_subcommands(sub: argparse._SubParsersAction) -> None:
+    pm = sub.add_parser("models", help="Hardware-aware LLM recommendations and setup")
+    msub = pm.add_subparsers(dest="models_cmd", required=True)
+
+    pr = msub.add_parser("recommend", help="Detect hardware and recommend local LLMs")
+    pr.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    pr.add_argument("--vram-gb", type=float, default=None, help="Override detected GPU VRAM (GB)")
+    pr.add_argument("--ram-gb", type=float, default=None, help="Override detected system RAM (GB)")
+    pr.set_defaults(func=cmd_models_recommend)
+
+    ps = msub.add_parser("setup", help="Download recommended GGUF(s) and wire into LM Studio + pi")
+    ps.add_argument("--role", default="all", choices=["all", "agent", "code", "fast", "heavy"])
+    ps.add_argument("--dir", default=None, help="Target storage directory for downloaded GGUF files")
+    ps.add_argument("--vram-gb", type=float, default=None, help="Override detected GPU VRAM (GB)")
+    ps.add_argument("--ram-gb", type=float, default=None, help="Override detected system RAM (GB)")
+    ps.add_argument("--dry-run", action="store_true", help="Print full plan without downloading or writing files")
+    ps.add_argument("--yes", "-y", action="store_true", help="Skip interactive confirmation prompts")
+    ps.set_defaults(func=cmd_models_setup)
+
+    palias = sub.add_parser("recommend", help="Alias for 'studio models recommend'")
+    palias.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    palias.add_argument("--vram-gb", type=float, default=None, help="Override detected GPU VRAM (GB)")
+    palias.add_argument("--ram-gb", type=float, default=None, help="Override detected system RAM (GB)")
+    palias.set_defaults(func=cmd_models_recommend)
+
+    pmod = sub.add_parser("model", help="List, inspect, switch, auto-route, or restore LM Studio models")
+    pmod.add_argument("action", nargs="?", default="list", choices=["list", "current", "use", "auto", "restore"])
+    pmod.add_argument("target", nargs="?", default=None, help="Role or model ID (for 'use') or task description (for 'auto')")
+    pmod.add_argument("extra", nargs="*", help="Additional task words (for 'auto')")
+    pmod.add_argument("--json", action="store_true", help="JSON output (for 'current')")
+    pmod.add_argument("--dry-run", action="store_true", help="Preview model switch without calling lms")
+
+    def _dispatch_model(a: argparse.Namespace) -> None:
+        if a.action == "auto":
+            a.task = ([a.target] if a.target else []) + list(a.extra or [])
+        cmd_model(a)
+
+    pmod.set_defaults(func=_dispatch_model)
+
+    ph = sub.add_parser("_helper", help=argparse.SUPPRESS)
+    ph.add_argument("helper_cmd", choices=["header", "resolve-game", "game-choices"])
+    ph.add_argument("--spec", default="auto")
+    ph.set_defaults(func=cmd_helper)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="model_advisor.py", description="Local AI Studio Model Advisor")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    register_subcommands(sub)
+    args = ap.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

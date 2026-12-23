@@ -1,27 +1,49 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CLI="$HOME/.local/share/local-ai-studio/studio_cli.py"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -n "${STUDIO_CLI:-}" ]; then
+  CLI="$STUDIO_CLI"
+elif [ -x "$HOME/.local/share/local-ai-studio/studio_cli.py" ]; then
+  CLI="$HOME/.local/share/local-ai-studio/studio_cli.py"
+elif [ -x "$SCRIPT_DIR/../lib/studio_cli.py" ]; then
+  CLI="$SCRIPT_DIR/../lib/studio_cli.py"
+else
+  CLI="$HOME/.local/share/local-ai-studio/studio_cli.py"
+fi
 GUIDE="$HOME/Documents/Local AI Studio Guide.md"
 
 show_help() {
   cat <<'HELP'
-Local AI Studio — One command for local images, videos, game assets, and games.
+Local AI Studio — One command for local images, videos, game assets, coding LLMs, and games.
 
 Usage:
   studio                                  Open interactive menu
   studio image "prompt" [options]         Generate an image (Z-Image-Turbo)
   studio asset "prompt" [options]         Generate a game asset (sprite/pixel/tile/icon/concept)
   studio video IMAGE "prompt" [options]   Animate an image to MP4 (Wan 2.2 14B 4-step)
-  studio game [name]                      Scaffold a Godot or Web game + launch pi/hermes
+  studio game [name] [options]            Scaffold a Godot or Web game + launch pi/hermes
+                                            Options: --model <auto|agent|code|fast|heavy|id|keep>
+                                                     --thinking <off|minimal|low|medium|high>
+  studio models recommend [options]       Detect hardware & recommend local LLMs (--json, --vram-gb N)
+  studio models setup [options]           Download recommended GGUFs & wire into LM Studio + pi
+                                            Options: --role <all|agent|code|fast|heavy> --dir PATH --dry-run --yes
+  studio recommend [options]              Alias for 'studio models recommend'
+  studio model [list|current|use|auto|restore]
+                                          Inspect, switch, auto-route, or restore LM Studio models
   studio comfy [open|start|stop|logs]     Control ComfyUI (http://127.0.0.1:8188)
   studio godot                            Launch Godot 4.8
-  studio status                           Show GPU VRAM, LM Studio, ComfyUI, Godot
+  studio status                           Show GPU VRAM, LM Studio, ComfyUI, Godot, routing
   studio free                             Unload ComfyUI models from VRAM
   studio stop                             Stop ComfyUI & free VRAM
   studio guide                            Show the Quick Guide
 
 Examples:
+  studio models recommend
+  studio models setup --role all --dry-run
+  studio model use agent
+  studio model auto "godot rpg combat refactor"
+  studio game my-rpg --model agent --thinking off
   studio image "cozy medieval tavern, warm candlelight" --size 1280x720
   studio asset "iron knight sword" --style icon --size 256x256 --remove-bg
   studio video ~/AI-Studio/images/tavern.png "gentle flickering candlelight" --frames 49
@@ -29,17 +51,57 @@ HELP
 }
 
 scaffold_game() {
-  local name="${1:-}"
-  local engine="${2:-}"
-  local agent="${3:-}"
+  local name=""
+  local engine=""
+  local agent=""
+  local model_spec="${STUDIO_PI_MODEL:-}"
+  local thinking_override="${STUDIO_PI_THINKING:-}"
+  local pos=()
 
-  if [ -z "$name" ] && command -v gum >/dev/null 2>&1; then
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --model)
+        model_spec="${2:-}"
+        shift 2
+        ;;
+      --model=*)
+        model_spec="${1#--model=}"
+        shift
+        ;;
+      --thinking)
+        thinking_override="${2:-}"
+        shift 2
+        ;;
+      --thinking=*)
+        thinking_override="${1#--thinking=}"
+        shift
+        ;;
+      --engine)
+        engine="${2:-}"
+        shift 2
+        ;;
+      --agent)
+        agent="${2:-}"
+        shift 2
+        ;;
+      *)
+        pos+=("$1")
+        shift
+        ;;
+    esac
+  done
+
+  [ ${#pos[@]} -ge 1 ] && name="${pos[0]}"
+  [ ${#pos[@]} -ge 2 ] && [ -z "$engine" ] && engine="${pos[1]}"
+  [ ${#pos[@]} -ge 3 ] && [ -z "$agent" ] && agent="${pos[2]}"
+
+  if [ -z "$name" ] && command -v gum >/dev/null 2>&1 && [ -t 0 ]; then
     name=$(gum input --placeholder "my-cool-game" --prompt "Game folder name: ")
   fi
   name="${name:-my-game}"
   name=$(echo "$name" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-_')
 
-  if [ -z "$engine" ] && command -v gum >/dev/null 2>&1; then
+  if [ -z "$engine" ] && command -v gum >/dev/null 2>&1 && [ -t 0 ]; then
     engine=$(gum choose --header "Pick game engine:" "Godot 4.8 (~/Games/$name)" "Web / Game Vibes (~/Games/vibes/$name)")
   fi
 
@@ -64,12 +126,49 @@ PROJ
     echo "Ready: $dir (Godot 4.8 project)"
   fi
 
-  if [ -z "$agent" ] && command -v gum >/dev/null 2>&1; then
+  if [ -z "$agent" ] && command -v gum >/dev/null 2>&1 && [ -t 0 ]; then
     agent=$(gum choose --header "Launch an AI coding agent in $dir?" "pi (terminal)" "hermes (terminal)" "Open in Godot" "Just show path")
   fi
 
   case "$agent" in
-    pi*) cd "$dir" && exec pi ;;
+    pi*)
+      if [ -z "$model_spec" ] && command -v gum >/dev/null 2>&1 && [ -t 0 ]; then
+        local choices
+        choices=$("$CLI" _helper game-choices 2>/dev/null || true)
+        if [ -n "$choices" ]; then
+          local picked
+          picked=$(printf '%s\nKeep currently loaded model\n' "$choices" | gum choose --header "Pick coding model for pi:") || picked="Keep currently loaded model"
+          if [[ "$picked" == Keep* ]]; then
+            model_spec="keep"
+          else
+            model_spec="${picked%% *}"
+          fi
+        else
+          model_spec="keep"
+        fi
+      fi
+      model_spec="${model_spec:-auto}"
+
+      local resolved mode model_id resolved_thinking
+      resolved=$("$CLI" _helper resolve-game --spec "$model_spec" 2>/dev/null || echo '{"mode":"keep","model_id":"","thinking":"low"}')
+      mode=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("mode","keep"))' "$resolved")
+      model_id=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("model_id",""))' "$resolved")
+      resolved_thinking=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("thinking","low"))' "$resolved")
+
+      local thinking="${thinking_override:-$resolved_thinking}"
+      thinking="${thinking:-low}"
+
+      if [ "$mode" = "switch" ] && [ -n "$model_id" ]; then
+        "$CLI" model use "$model_spec" || true
+      fi
+
+      local pi_args=(--thinking "$thinking")
+      if [ -n "$model_id" ] && [ "$mode" = "switch" ]; then
+        pi_args+=(--model "lmstudio/$model_id")
+      fi
+      echo "Launching pi (${pi_args[*]}) in $dir ..."
+      cd "$dir" && exec pi "${pi_args[@]}"
+      ;;
     hermes*) cd "$dir" && exec hermes ;;
     *Godot*) nohup "$HOME/.local/bin/godot" --path "$dir" >/dev/null 2>&1 & echo "Launched Godot in $dir" ;;
     *) echo "Project folder: $dir" ;;
@@ -77,21 +176,25 @@ PROJ
 }
 
 interactive_menu() {
+  local hw_label
+  hw_label=$("$CLI" _helper header 2>/dev/null || echo "Local AI")
   while true; do
     clear || true
-    gum style --border rounded --padding "0 2" --border-foreground 212 --bold "Local AI Studio  (RTX 3080 16GB)"
+    gum style --border rounded --padding "0 2" --border-foreground 212 --bold "Local AI Studio  ($hw_label)"
     local choice
-    choice=$(gum choose --height 12 \
+    choice=$(gum choose --height 14 \
       "1. Make an image" \
       "2. Make a video (from an image)" \
       "3. Make game assets (sprite / pixel art / tile / icon)" \
       "4. Make a game with AI (pi / hermes)" \
-      "5. Open ComfyUI editor" \
-      "6. Open Godot 4.8" \
-      "7. Open AI-Studio folder" \
-      "8. Status & VRAM" \
-      "9. Free VRAM / Stop ComfyUI" \
-      "10. Quick Guide" \
+      "5. Recommend & set up models (for this PC)" \
+      "6. Switch coding model" \
+      "7. Open ComfyUI editor" \
+      "8. Open Godot 4.8" \
+      "9. Open AI-Studio folder" \
+      "10. Status & VRAM" \
+      "11. Free VRAM / Stop ComfyUI" \
+      "12. Quick Guide" \
       "Quit") || break
 
     case "$choice" in
@@ -138,29 +241,71 @@ interactive_menu() {
         read -rp "Press Enter to return to menu..."
         ;;
       5.*)
-        "$CLI" comfy open
+        "$CLI" models recommend || true
+        echo ""
+        mact=$(gum choose --header "Model setup action:" \
+          "Preview setup plan (--dry-run)" \
+          "Download & integrate all recommended models" \
+          "Download & integrate one role (agent / code / fast)" \
+          "Back to menu") || continue
+        case "$mact" in
+          Preview*) "$CLI" models setup --role all --dry-run || true ;;
+          Download*all*) "$CLI" models setup --role all || true ;;
+          Download*one*)
+            rchoice=$(gum choose --header "Role to install:" "agent" "code" "fast" "heavy") || continue
+            "$CLI" models setup --role "$rchoice" || true
+            ;;
+        esac
         read -rp "Press Enter to return to menu..."
         ;;
       6.*)
+        "$CLI" model list || true
+        echo ""
+        sact=$(gum choose --header "Switch coding model:" \
+          "Use 'agent' role" \
+          "Use 'code' role" \
+          "Use 'fast' role" \
+          "Use 'heavy' role" \
+          "Auto-pick for a task" \
+          "Restore previous model" \
+          "Back to menu") || continue
+        case "$sact" in
+          *agent*) "$CLI" model use agent || true ;;
+          *code*) "$CLI" model use code || true ;;
+          *fast*) "$CLI" model use fast || true ;;
+          *heavy*) "$CLI" model use heavy || true ;;
+          Auto*)
+            task=$(gum input --width 80 --placeholder "e.g. godot rpg combat refactor" --prompt "Task: ") || continue
+            [ -n "$task" ] && "$CLI" model auto "$task" || true
+            ;;
+          Restore*) "$CLI" model restore || true ;;
+        esac
+        read -rp "Press Enter to return to menu..."
+        ;;
+      7.*)
+        "$CLI" comfy open
+        read -rp "Press Enter to return to menu..."
+        ;;
+      8.*)
         nohup "$HOME/.local/bin/godot" >/dev/null 2>&1 &
         echo "Launched Godot 4.8."
         sleep 1
         ;;
-      7.*)
+      9.*)
         nohup xdg-open "$HOME/AI-Studio" >/dev/null 2>&1 &
         echo "Opened ~/AI-Studio"
         sleep 1
         ;;
-      8.*)
+      10.*)
         "$CLI" status
         read -rp "Press Enter to return to menu..."
         ;;
-      9.*)
+      11.*)
         act=$(gum choose --header "VRAM action:" "Free VRAM (keep ComfyUI open)" "Stop ComfyUI completely") || continue
         if [[ "$act" == Free* ]]; then "$CLI" free; else "$CLI" stop; fi
         read -rp "Press Enter to return to menu..."
         ;;
-      10.*)
+      12.*)
         if [ -f "$GUIDE" ]; then
           if command -v gum >/dev/null 2>&1; then gum pager < "$GUIDE"; else less "$GUIDE"; fi
         else
@@ -187,7 +332,7 @@ fi
 cmd="$1"
 shift
 case "$cmd" in
-  image|asset|video|comfy|status|free|stop)
+  image|asset|video|comfy|status|free|stop|models|recommend|model|_helper)
     exec "$CLI" "$cmd" "$@"
     ;;
   game)

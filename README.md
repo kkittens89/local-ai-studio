@@ -1,29 +1,32 @@
 # Local AI Studio
 
-A small, easy-to-remember toolkit for running **local AI image, video, and game-asset generation** on Linux, wired into game development with **Godot 4** and AI coding agents (**pi** / **hermes**).
+A small, easy-to-remember toolkit for running **local AI image, video, game-asset generation, and hardware-matched coding LLMs** on Linux, wired into game development with **Godot 4**, **LM Studio**, and AI coding agents (**pi** / **hermes**).
 
 Everything is driven by one command: **`studio`** (or the **Local AI Studio** app-menu entry, which opens an interactive menu).
 
 ## Features
 
+- **Hardware-aware LLM advisor** – detects your GPU VRAM (NVIDIA / AMD / Apple Silicon / CPU), system RAM, CPU cores, and mounted storage drives, then recommends GGUF coding models matched to your hardware tier (`<=8 GB`, `12 GB`, `16 GB`, `24 GB`, `48 GB+`).
+- **One-command LM Studio + `pi` integration** – `studio models setup` downloads verified GGUFs onto your largest storage drive (keeping `/home` lean), symlinks them into LM Studio, merges them into `~/.pi/agent/models.json` with `maxTokens: 16384` and VRAM-safe context windows, and writes role-based routing (`agent`, `code`, `fast`, `heavy`).
+- **Smart model switching & restore** – `studio model use <role>` and `studio model auto "<task>"` load the right model with `--gpu max` and safe context length, and `studio model restore` puts back whatever model was loaded beforehand.
 - **Images** – fast text-to-image with Z-Image-Turbo through the ComfyUI API.
 - **Game assets** – sprites, pixel art, icons, tiles, and concept art, with optional background removal, trimming, pixelizing, and palette reduction.
 - **Sprite-sheet tools** – `asset_tools.py` can post-process images, pack sprites into sheets, and slice sheets into tiles.
 - **Video** – image-to-video with Wan 2.2 14B (4-step LightX2V fast LoRAs).
-- **Games** – `studio game <name>` scaffolds a Godot 4 project (or a Web / Game Vibes folder) and can launch `pi` or `hermes` in it.
+- **Games** – `studio game <name>` scaffolds a Godot 4 project (or a Web / Game Vibes folder), lets you pick or auto-route the coding model, and launches `pi` (with safe `--thinking` defaults) or `hermes`.
 - **Hands-off ComfyUI** – starts ComfyUI on demand, stops it, and frees VRAM with simple commands.
-- **Agent skills** – installs a `local-ai-studio` skill for `pi` and `hermes` so they can generate art while building games.
+- **Agent skills** – installs a `local-ai-studio` skill for `pi` and `hermes` so they can generate art and manage local models while building games.
 
 ## Requirements
 
-- Linux with an NVIDIA GPU (developed on an RTX 3080 Laptop, 16 GB VRAM) and current NVIDIA drivers
+- Linux with an NVIDIA or AMD GPU (developed on a 16 GB VRAM laptop GPU; `studio models recommend` also supports CPU-only and macOS unified memory detection)
 - [ComfyUI](https://github.com/comfyanonymous/ComfyUI) with a Python environment that has `requests`, `Pillow`, and `numpy` (the installer looks for `~/.local/share/comfyui-venv`)
-- `bash`, `python3`; `gum` for the interactive menu (optional, falls back to help text); `xdg-utils` to open the browser or output folder
+- `bash`, `python3`, `curl`; `gum` for the interactive menu (optional, falls back to help text); `xdg-utils` to open the browser or output folder
+- [LM Studio](https://lmstudio.ai/) CLI `lms` (used by `studio model`, `studio models setup`, `studio video --unload-llm`, and `studio status`)
 - [Godot 4.8](https://godotengine.org/) at `~/.local/bin/godot` (optional, for game projects)
-- [LM Studio](https://lmstudio.ai/) CLI `lms` (optional, only used by `studio video --unload-llm` and `studio status`)
 - The `foot` terminal for the desktop launcher (edit `desktop/local-ai-studio.desktop` to use another terminal)
 
-### Models
+### ComfyUI Media Models
 
 Place these in your ComfyUI `models/` folders:
 
@@ -46,16 +49,53 @@ cd local-ai-studio
 ./install.sh
 ```
 
-`install.sh` needs no `sudo`, is safe to re-run, and installs:
+`install.sh` needs no `sudo`, is safe to re-run, does **not** force large model downloads during install, and installs:
 
 | From repo | Installed to |
 | --- | --- |
 | `bin/studio` | `~/.local/bin/studio` |
-| `lib/studio_cli.py`, `lib/asset_tools.py`, `workflows/*.json` | `~/.local/share/local-ai-studio/` |
+| `lib/studio_cli.py`, `lib/model_advisor.py`, `lib/asset_tools.py` | `~/.local/share/local-ai-studio/` |
+| `data/models_catalog.json`, `workflows/*.json` | `~/.local/share/local-ai-studio/{data,workflows}/` |
 | `desktop/*.desktop` | `~/.local/share/applications/` |
 | `docs/guide.md` | `~/Documents/Local AI Studio Guide.md` |
 | `skills/local-ai-studio/SKILL.md` | `~/.pi/agent/skills/` and `~/.hermes/skills/` (only if those folders exist) |
 | – | creates `~/AI-Studio/{images,assets,videos,workflows}` and `~/Games` |
+
+## Hardware-aware coding models
+
+After installing, inspect what fits your PC:
+
+```bash
+studio models recommend                 # Detect GPU/RAM/drives and show matched tier
+studio models recommend --vram-gb 24    # Preview recommendations for another GPU
+studio models recommend --json          # Machine-readable JSON output
+```
+
+Preview and run the automatic LM Studio + `pi` setup:
+
+```bash
+studio models setup --role all --dry-run                   # Preview URLs, paths, symlinks, JSON diff
+studio models setup --role all                             # Interactive drive picker + download + wire up
+studio models setup --role agent --dir /mnt/data/models -y # Non-interactive single-role install
+```
+
+Switch models by role or task:
+
+```bash
+studio model list                                  # Configured roles, active LLM, and lms ls
+studio model current                               # Currently loaded LM Studio model
+studio model use agent                             # Load the 'agent' role model (--gpu max, safe ctx)
+studio model auto "godot rpg combat refactor"      # Auto-pick role for a task and load it
+studio model restore                               # Reload whichever model was active beforehand
+```
+
+### Preventing reasoning-model truncation (`maxTokens: 16384` + `--thinking low`)
+
+Reasoning models (like Qwen3 and gpt-oss) spend output tokens on internal thinking before making tool calls. If `pi`'s `models.json` caps `maxTokens` at `4096` and runs with high/medium thinking, a turn can burn all 4,096 tokens thinking and fail with `"Response was truncated before completion"` before writing a single file.
+
+Local AI Studio prevents this automatically:
+- `studio models setup` writes `maxTokens: 16384` and VRAM-safe `contextWindow` values into `~/.pi/agent/models.json` (backing up your existing file and preserving all other providers/models).
+- `studio game` launches `pi` with `--thinking low` for reasoning models and `--thinking off` for non-reasoning models (override anytime with `--thinking <level>` or `STUDIO_PI_THINKING`).
 
 ### Configuration (environment variables)
 
@@ -64,21 +104,29 @@ cd local-ai-studio
 | `COMFYUI_DIR` | `~/ComfyUI` if it exists, otherwise the first `/run/media/$USER/*/AI/ComfyUI` (or `/media/$USER/*/AI/ComfyUI`) found | Your ComfyUI folder |
 | `COMFYUI_START` | `$COMFYUI_DIR/start-comfyui.sh` | Script used to launch ComfyUI |
 | `STUDIO_COMFY_URL` | `http://127.0.0.1:8188` | ComfyUI API address |
-| `STUDIO_LLM_URL` | `http://127.0.0.1:1234/v1/models` | LM Studio models endpoint (for `studio status`) |
+| `STUDIO_LLM_URL` | `http://127.0.0.1:1234/v1/models` | LM Studio models endpoint (for `studio status` and `studio model`) |
 | `STUDIO_LLM_ID` (or `LLM_MODEL_ID`) | unset: reloads whichever LLM(s) were loaded before the render | LM Studio model to reload after `studio video --unload-llm` |
-| `STUDIO_LLM_CTX` | `65536` | Context length used when reloading that model |
+| `STUDIO_LLM_CTX` | `65536` | Fallback context length when reloading an LLM |
+| `LMSTUDIO_MODELS_DIR` | `~/.lmstudio/models` | LM Studio models folder where downloaded repos are symlinked |
+| `PI_MODELS_JSON` | `~/.pi/agent/models.json` | `pi` models configuration updated by `studio models setup` |
+| `STUDIO_ROUTING_CONFIG` | `~/.config/local-ai-studio/models.json` | Role-to-model routing file written by `studio models setup` |
+| `STUDIO_PI_MODEL` | unset (interactive picker or `auto`) | Default `--model` for `studio game` (`auto`, `agent`, `code`, `fast`, `heavy`, `keep`, or model ID) |
+| `STUDIO_PI_THINKING` | model default (`low` for reasoning, `off` for non-reasoning) | Default `--thinking` level for `pi` in `studio game` |
 
 ## Usage
 
 ```bash
 studio                                                  # Interactive menu
+studio models recommend                                 # Hardware-matched coding LLM recommendations
+studio models setup --role all --dry-run                # Preview model download & integration plan
+studio model use agent                                  # Switch LM Studio to the 'agent' role model
+studio game my-rpg --model agent                        # Scaffold a game project + launch pi
 studio image "cozy medieval tavern, warm candlelight" --size 1280x720
 studio asset "iron knight sword" --style icon --size 256x256 --remove-bg
 studio video ~/AI-Studio/images/tavern.png "gentle flickering candlelight" --frames 49
-studio game my-rpg                                      # Scaffold a game project
 studio comfy open|start|stop|status|logs
 studio godot                                            # Launch Godot 4.8
-studio status                                           # GPU VRAM, LM Studio, ComfyUI, Godot
+studio status                                           # GPU VRAM, LM Studio, ComfyUI, Godot, routing
 studio free                                             # Unload ComfyUI models from VRAM
 studio stop                                             # Stop ComfyUI and free VRAM
 studio guide                                            # Show the quick guide
@@ -98,7 +146,7 @@ Sprite-sheet helpers:
 
 ### VRAM note
 
-Z-Image-Turbo fits alongside a loaded local LLM. For heavier video clips (for example 81 frames or 832x480), add `--unload-llm`: the LM Studio model is unloaded before rendering and reloaded automatically afterwards (the same model(s) that were loaded before, or `STUDIO_LLM_ID` if set).
+Z-Image-Turbo fits alongside a loaded local LLM on 16 GB+ GPUs. For heavier video clips (for example 81 frames or 832x480), add `--unload-llm`: the LM Studio model is unloaded before rendering and reloaded automatically afterwards (the same model(s) that were loaded before, or `STUDIO_LLM_ID` if set).
 
 ## Output folders
 
@@ -112,7 +160,7 @@ Z-Image-Turbo fits alongside a loaded local LLM. For heavier video clips (for ex
 ~/Games/vibes/<name>/    Web / Game Vibes projects
 ```
 
-Logs and the ComfyUI PID live in `~/.local/state/local-ai-studio/`.
+Logs, the ComfyUI PID, and previous-LLM restore state live in `~/.local/state/local-ai-studio/`. Role routing config lives in `~/.config/local-ai-studio/models.json`.
 
 ## pi / hermes integration
 
@@ -123,9 +171,11 @@ After installing, `pi` and `hermes` have the `local-ai-studio` skill. Open eithe
 ## Repository layout
 
 ```
-bin/studio                      launcher + interactive menu
+bin/studio                      launcher + interactive menu + studio game router
 lib/studio_cli.py               CLI engine (ComfyUI API, image/asset/video commands)
+lib/model_advisor.py            hardware detection, VRAM-tiered advisor, downloader & LM Studio/pi router
 lib/asset_tools.py              background removal, pixelize, palette, pack, slice
+data/models_catalog.json        curated VRAM-tiered GGUF model catalog
 workflows/                      ComfyUI API workflows (Z-Image-Turbo, Wan 2.2 I2V fast)
 desktop/                        app-menu launchers
 skills/local-ai-studio/SKILL.md agent skill for pi / hermes

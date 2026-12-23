@@ -11,16 +11,18 @@ GUIDE_DST="$HOME/Documents/Local AI Studio Guide.md"
 
 echo "Installing Local AI Studio into $HOME ..."
 
-mkdir -p "$BIN_DIR" "$SHARE_DIR/workflows" "$APPS_DIR" \
+mkdir -p "$BIN_DIR" "$SHARE_DIR/workflows" "$SHARE_DIR/data" "$APPS_DIR" \
   "$HOME/AI-Studio/images" "$HOME/AI-Studio/assets" "$HOME/AI-Studio/videos" "$HOME/AI-Studio/workflows" \
   "$HOME/Documents" "$HOME/Games"
 
 # Launcher
 install -m 755 "$SRC/bin/studio" "$BIN_DIR/studio"
 
-# Python helpers
+# Python helpers & model catalog
 install -m 755 "$SRC/lib/studio_cli.py" "$SHARE_DIR/studio_cli.py"
+install -m 755 "$SRC/lib/model_advisor.py" "$SHARE_DIR/model_advisor.py"
 install -m 755 "$SRC/lib/asset_tools.py" "$SHARE_DIR/asset_tools.py"
+install -m 644 "$SRC/data/models_catalog.json" "$SHARE_DIR/data/models_catalog.json"
 install -m 644 "$SRC/workflows/"*.json "$SHARE_DIR/workflows/"
 install -m 644 "$SRC/workflows/"*.json "$HOME/AI-Studio/workflows/"
 
@@ -29,9 +31,9 @@ if [ -x "$VENV_PY" ]; then
   PY="$VENV_PY"
 else
   PY="/usr/bin/env python3"
-  echo "Note: $VENV_PY not found; using system python3 (needs: requests, Pillow, numpy)."
+  echo "Note: $VENV_PY not found; using system python3 (needs: requests, Pillow, numpy for ComfyUI commands)."
 fi
-for f in "$SHARE_DIR/studio_cli.py" "$SHARE_DIR/asset_tools.py"; do
+for f in "$SHARE_DIR/studio_cli.py" "$SHARE_DIR/model_advisor.py" "$SHARE_DIR/asset_tools.py"; do
   sed -i "1s|^#!.*|#!$PY|" "$f"
 done
 
@@ -71,4 +73,6 @@ case ":$PATH:" in
   *) echo "Note: $BIN_DIR is not on PATH; add it to use the 'studio' command." ;;
 esac
 
-echo "Done. Run 'studio' (or open 'Local AI Studio' from your app launcher). Guide: $GUIDE_DST"
+echo "Done. Run 'studio' (or open 'Local AI Studio' from your app launcher)."
+echo "Tip: Run 'studio models recommend' to see local coding LLMs matched to your GPU & storage."
+echo "Guide: $GUIDE_DST"

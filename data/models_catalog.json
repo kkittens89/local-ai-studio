@@ -1,0 +1,393 @@
+{
+  "version": 1,
+  "defaults": {
+    "max_tokens": 16384,
+    "reasoning_thinking": "low",
+    "non_reasoning_thinking": "off",
+    "lmstudio_base_url": "http://127.0.0.1:1234/v1"
+  },
+  "roles": {
+    "agent": "Agentic multi-file coding, Godot projects, refactoring, and tool calling",
+    "code": "Steady general coding, debugging, and longer-context sessions",
+    "fast": "Fast chat, brainstorming, design iterations, and quick edits",
+    "heavy": "High-precision coding and deeper reasoning when extra VRAM is available"
+  },
+  "tiers": [
+    {
+      "id": "8gb",
+      "label": "Up to 8 GB VRAM (or CPU offload)",
+      "min_vram_gb": 0,
+      "max_vram_gb": 10,
+      "summary": "Compact 7B-8B quantized models that fit cleanly in 8 GB VRAM with room for context.",
+      "media": {
+        "image": "Z-Image-Turbo works best with >=12 GB VRAM; on 8 GB cards use smaller resolutions (e.g. 768x768) and run `studio free` after batches.",
+        "video": "Wan 2.2 14B requires >=16 GB VRAM (tight even with `--unload-llm`); stick to image/asset generation on 8 GB GPUs."
+      },
+      "roles": {
+        "agent": "qwen2.5-coder-7b-q5",
+        "code": "qwen2.5-coder-7b-q4",
+        "fast": "qwen3-8b-q4"
+      }
+    },
+    {
+      "id": "12gb",
+      "label": "12 GB VRAM",
+      "min_vram_gb": 10,
+      "max_vram_gb": 14,
+      "summary": "Strong 12B-14B Q4 models that stay in VRAM with 16K-32K context.",
+      "media": {
+        "image": "Z-Image-Turbo fits comfortably on 12 GB GPUs alongside light workflows.",
+        "video": "Wan 2.2 14B is tight on 12 GB VRAM; keep clips short (49 frames, 640x368) and always pass `--unload-llm`."
+      },
+      "roles": {
+        "agent": "qwen2.5-coder-14b-q4",
+        "code": "qwen3-14b-q4-12gb",
+        "fast": "gemma-3-12b-q4"
+      }
+    },
+    {
+      "id": "16gb",
+      "label": "16 GB VRAM",
+      "min_vram_gb": 14,
+      "max_vram_gb": 22,
+      "summary": "Sweet spot for 14B-24B coding models fully inside VRAM: Devstral Small 2 for agentic work, Qwen3 14B for steady coding, and gpt-oss 20B MoE for speed.",
+      "media": {
+        "image": "Z-Image-Turbo fits comfortably on 16 GB VRAM even alongside a loaded local LLM.",
+        "video": "Wan 2.2 14B runs well on 16 GB VRAM; pass `--unload-llm` for heavier clips (81 frames or 832x480) so it auto-reloads LM Studio afterward."
+      },
+      "roles": {
+        "agent": "devstral-small-2-24b-q3",
+        "code": "qwen3-14b-q4",
+        "fast": "gpt-oss-20b-mxfp4"
+      }
+    },
+    {
+      "id": "24gb",
+      "label": "24 GB VRAM",
+      "min_vram_gb": 22,
+      "max_vram_gb": 44,
+      "summary": "Fits 24B-30B Q4 coding and MoE models with generous 32K-64K context windows.",
+      "media": {
+        "image": "Z-Image-Turbo runs effortlessly alongside loaded 24B LLMs.",
+        "video": "Wan 2.2 14B runs smoothly on 24 GB VRAM; `--unload-llm` is only needed if a large LLM is loaded simultaneously."
+      },
+      "roles": {
+        "agent": "devstral-small-2-24b-q4",
+        "code": "qwen3-coder-30b-a3b-q4",
+        "fast": "gpt-oss-20b-mxfp4",
+        "heavy": "qwen3-14b-q8"
+      }
+    },
+    {
+      "id": "48gb",
+      "label": "48 GB+ VRAM",
+      "min_vram_gb": 44,
+      "max_vram_gb": 9999,
+      "summary": "High-precision Q6/Q8 24B-32B models with long 64K context and zero VRAM pressure.",
+      "media": {
+        "image": "Z-Image-Turbo runs concurrently with large LLMs with ample headroom.",
+        "video": "Wan 2.2 14B runs comfortably at full 81-frame 832x480 resolution without unloading your LLM."
+      },
+      "roles": {
+        "agent": "qwen3-coder-30b-a3b-q8",
+        "code": "devstral-small-2-24b-q8",
+        "fast": "gpt-oss-20b-mxfp4",
+        "heavy": "qwen3-32b-q6"
+      }
+    }
+  ],
+  "models": {
+    "qwen2.5-coder-7b-q4": {
+      "id": "qwen2.5-coder-7b-instruct",
+      "name": "Qwen2.5-Coder 7B Instruct (Q4_K_M)",
+      "repo": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+      "filename": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+      "url": "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+      "quant": "Q4_K_M",
+      "size_gb": 4.68,
+      "min_vram_gb": 6,
+      "context_window": 32768,
+      "max_tokens": 16384,
+      "reasoning": false,
+      "default_thinking": "off",
+      "roles": [
+        "code",
+        "long"
+      ],
+      "notes": "Lightweight 7B coder that leaves headroom for 32K context on 8 GB cards."
+    },
+    "qwen2.5-coder-7b-q5": {
+      "id": "qwen2.5-coder-7b-instruct",
+      "name": "Qwen2.5-Coder 7B Instruct (Q5_K_M)",
+      "repo": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+      "filename": "qwen2.5-coder-7b-instruct-q5_k_m.gguf",
+      "url": "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q5_k_m.gguf",
+      "quant": "Q5_K_M",
+      "size_gb": 5.44,
+      "min_vram_gb": 8,
+      "context_window": 24576,
+      "max_tokens": 16384,
+      "reasoning": false,
+      "default_thinking": "off",
+      "roles": [
+        "agent",
+        "code"
+      ],
+      "notes": "Higher-precision 7B coder with reliable tool calls on 8 GB GPUs."
+    },
+    "qwen3-8b-q4": {
+      "id": "qwen3-8b",
+      "name": "Qwen3 8B (Q4_K_M)",
+      "repo": "lmstudio-community/Qwen3-8B-GGUF",
+      "filename": "Qwen3-8B-Q4_K_M.gguf",
+      "url": "https://huggingface.co/lmstudio-community/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf",
+      "quant": "Q4_K_M",
+      "size_gb": 5.03,
+      "min_vram_gb": 8,
+      "context_window": 32768,
+      "max_tokens": 16384,
+      "reasoning": true,
+      "default_thinking": "low",
+      "roles": [
+        "fast",
+        "chat",
+        "design"
+      ],
+      "notes": "Fast 8B reasoning-capable model; uses --thinking low to avoid long thinking pauses."
+    },
+    "qwen2.5-coder-14b-q4": {
+      "id": "qwen2.5-coder-14b-instruct",
+      "name": "Qwen2.5-Coder 14B Instruct (Q4_K_M)",
+      "repo": "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF",
+      "filename": "qwen2.5-coder-14b-instruct-q4_k_m.gguf",
+      "url": "https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct-GGUF/resolve/main/qwen2.5-coder-14b-instruct-q4_k_m.gguf",
+      "quant": "Q4_K_M",
+      "size_gb": 8.99,
+      "min_vram_gb": 12,
+      "context_window": 16384,
+      "max_tokens": 16384,
+      "reasoning": false,
+      "default_thinking": "off",
+      "roles": [
+        "agent",
+        "godot",
+        "refactor"
+      ],
+      "notes": "Strong non-reasoning 14B coder that fits inside 12 GB VRAM with 16K context."
+    },
+    "gemma-3-12b-q4": {
+      "id": "gemma-3-12b-it",
+      "name": "Gemma 3 12B IT (Q4_K_M)",
+      "repo": "lmstudio-community/gemma-3-12b-it-GGUF",
+      "filename": "gemma-3-12b-it-Q4_K_M.gguf",
+      "url": "https://huggingface.co/lmstudio-community/gemma-3-12b-it-GGUF/resolve/main/gemma-3-12b-it-Q4_K_M.gguf",
+      "quant": "Q4_K_M",
+      "size_gb": 7.3,
+      "min_vram_gb": 10,
+      "context_window": 32768,
+      "max_tokens": 16384,
+      "reasoning": false,
+      "default_thinking": "off",
+      "roles": [
+        "fast",
+        "chat",
+        "design"
+      ],
+      "notes": "Snappy 12B general & design assistant with plenty of context room on 12 GB cards."
+    },
+    "qwen3-14b-q4-12gb": {
+      "id": "qwen3-14b",
+      "name": "Qwen3 14B (Q4_K_M)",
+      "repo": "lmstudio-community/Qwen3-14B-GGUF",
+      "filename": "Qwen3-14B-Q4_K_M.gguf",
+      "url": "https://huggingface.co/lmstudio-community/Qwen3-14B-GGUF/resolve/main/Qwen3-14B-Q4_K_M.gguf",
+      "quant": "Q4_K_M",
+      "size_gb": 9,
+      "min_vram_gb": 12,
+      "context_window": 16384,
+      "max_tokens": 16384,
+      "reasoning": true,
+      "default_thinking": "low",
+      "roles": [
+        "code",
+        "long"
+      ],
+      "notes": "Balanced 14B reasoning model tuned to 16K context so it stays inside 12 GB VRAM."
+    },
+    "qwen3-14b-q4": {
+      "id": "qwen3-14b",
+      "name": "Qwen3 14B (Q4_K_M)",
+      "repo": "lmstudio-community/Qwen3-14B-GGUF",
+      "filename": "Qwen3-14B-Q4_K_M.gguf",
+      "url": "https://huggingface.co/lmstudio-community/Qwen3-14B-GGUF/resolve/main/Qwen3-14B-Q4_K_M.gguf",
+      "quant": "Q4_K_M",
+      "size_gb": 9,
+      "min_vram_gb": 14,
+      "context_window": 32768,
+      "max_tokens": 16384,
+      "reasoning": true,
+      "default_thinking": "low",
+      "roles": [
+        "code",
+        "long"
+      ],
+      "notes": "Steady 14B coder leaving ~6 GB free on 16 GB cards for long 32K multi-file context."
+    },
+    "gpt-oss-20b-mxfp4": {
+      "id": "gpt-oss-20b",
+      "name": "gpt-oss 20B (MXFP4)",
+      "repo": "lmstudio-community/gpt-oss-20b-GGUF",
+      "filename": "gpt-oss-20b-MXFP4.gguf",
+      "url": "https://huggingface.co/lmstudio-community/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-MXFP4.gguf",
+      "quant": "MXFP4",
+      "size_gb": 12.11,
+      "min_vram_gb": 16,
+      "context_window": 32768,
+      "max_tokens": 16384,
+      "reasoning": true,
+      "default_thinking": "low",
+      "roles": [
+        "fast",
+        "chat",
+        "design"
+      ],
+      "notes": "MoE (~3.6B active params/token) — very fast token generation on 16 GB+ GPUs with strong tool calling."
+    },
+    "devstral-small-2-24b-q3": {
+      "id": "devstral-small-2-24b-instruct-2512",
+      "name": "Devstral Small 2 24B Instruct (Q3_K_M)",
+      "repo": "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF",
+      "filename": "Devstral-Small-2-24B-Instruct-2512-Q3_K_M.gguf",
+      "url": "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q3_K_M.gguf",
+      "quant": "Q3_K_M",
+      "size_gb": 11.47,
+      "min_vram_gb": 16,
+      "context_window": 32768,
+      "max_tokens": 16384,
+      "reasoning": false,
+      "default_thinking": "off",
+      "roles": [
+        "agent",
+        "godot",
+        "refactor"
+      ],
+      "notes": "Purpose-built 24B agentic coder quantized to Q3_K_M so weights + 32K context fit cleanly in 16 GB VRAM."
+    },
+    "devstral-small-2-24b-q4": {
+      "id": "devstral-small-2-24b-instruct-2512",
+      "name": "Devstral Small 2 24B Instruct (Q4_K_M)",
+      "repo": "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF",
+      "filename": "Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf",
+      "url": "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf",
+      "quant": "Q4_K_M",
+      "size_gb": 14.33,
+      "min_vram_gb": 22,
+      "context_window": 65536,
+      "max_tokens": 16384,
+      "reasoning": false,
+      "default_thinking": "off",
+      "roles": [
+        "agent",
+        "godot",
+        "refactor"
+      ],
+      "notes": "Full Q4_K_M precision Devstral Small 2 24B with 64K context headroom on 24 GB GPUs."
+    },
+    "qwen3-coder-30b-a3b-q4": {
+      "id": "qwen3-coder-30b-a3b-instruct",
+      "name": "Qwen3-Coder 30B-A3B Instruct (Q4_K_M)",
+      "repo": "lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+      "filename": "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
+      "url": "https://huggingface.co/lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
+      "quant": "Q4_K_M",
+      "size_gb": 18.63,
+      "min_vram_gb": 24,
+      "context_window": 32768,
+      "max_tokens": 16384,
+      "reasoning": false,
+      "default_thinking": "off",
+      "roles": [
+        "code",
+        "agent"
+      ],
+      "notes": "Fast 30B MoE coder (3B active) that fits in 24 GB VRAM with 32K context."
+    },
+    "qwen3-14b-q8": {
+      "id": "qwen3-14b",
+      "name": "Qwen3 14B (Q8_0)",
+      "repo": "lmstudio-community/Qwen3-14B-GGUF",
+      "filename": "Qwen3-14B-Q8_0.gguf",
+      "url": "https://huggingface.co/lmstudio-community/Qwen3-14B-GGUF/resolve/main/Qwen3-14B-Q8_0.gguf",
+      "quant": "Q8_0",
+      "size_gb": 15.7,
+      "min_vram_gb": 24,
+      "context_window": 65536,
+      "max_tokens": 16384,
+      "reasoning": true,
+      "default_thinking": "low",
+      "roles": [
+        "heavy",
+        "long"
+      ],
+      "notes": "Near-lossless Q8_0 Qwen3 14B with 64K context for deep code review and reasoning."
+    },
+    "qwen3-coder-30b-a3b-q8": {
+      "id": "qwen3-coder-30b-a3b-instruct",
+      "name": "Qwen3-Coder 30B-A3B Instruct (Q8_0)",
+      "repo": "lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+      "filename": "Qwen3-Coder-30B-A3B-Instruct-Q8_0.gguf",
+      "url": "https://huggingface.co/lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q8_0.gguf",
+      "quant": "Q8_0",
+      "size_gb": 32.48,
+      "min_vram_gb": 44,
+      "context_window": 65536,
+      "max_tokens": 16384,
+      "reasoning": false,
+      "default_thinking": "off",
+      "roles": [
+        "agent",
+        "godot",
+        "refactor"
+      ],
+      "notes": "Full Q8_0 30B MoE coder with fast active-parameter throughput and 64K context."
+    },
+    "devstral-small-2-24b-q8": {
+      "id": "devstral-small-2-24b-instruct-2512",
+      "name": "Devstral Small 2 24B Instruct (Q8_0)",
+      "repo": "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF",
+      "filename": "Devstral-Small-2-24B-Instruct-2512-Q8_0.gguf",
+      "url": "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q8_0.gguf",
+      "quant": "Q8_0",
+      "size_gb": 25.06,
+      "min_vram_gb": 44,
+      "context_window": 65536,
+      "max_tokens": 16384,
+      "reasoning": false,
+      "default_thinking": "off",
+      "roles": [
+        "code",
+        "agent"
+      ],
+      "notes": "Near-lossless Q8_0 Devstral Small 2 24B for maximum coding precision on 48 GB+ GPUs."
+    },
+    "qwen3-32b-q6": {
+      "id": "qwen3-32b",
+      "name": "Qwen3 32B (Q6_K)",
+      "repo": "lmstudio-community/Qwen3-32B-GGUF",
+      "filename": "Qwen3-32B-Q6_K.gguf",
+      "url": "https://huggingface.co/lmstudio-community/Qwen3-32B-GGUF/resolve/main/Qwen3-32B-Q6_K.gguf",
+      "quant": "Q6_K",
+      "size_gb": 26.88,
+      "min_vram_gb": 44,
+      "context_window": 65536,
+      "max_tokens": 16384,
+      "reasoning": true,
+      "default_thinking": "low",
+      "roles": [
+        "heavy",
+        "long"
+      ],
+      "notes": "Dense 32B reasoning model at Q6_K with 64K context for architecture and complex debugging."
+    }
+  }
+}

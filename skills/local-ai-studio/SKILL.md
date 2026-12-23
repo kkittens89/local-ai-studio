@@ -1,19 +1,18 @@
 ---
 name: local-ai-studio
-description: >
-  Generate local AI images, game art assets (sprites, pixel art, icons, tilesets, concept art),
-  and short videos on this Omarchy laptop using the studio CLI (ComfyUI + Z-Image-Turbo + Wan 2.2),
-  and wire them into Godot 4.8 (~/Games/<name>) or Game Vibes (~/Games/vibes/<name>) games.
+description: Use the local AI Studio CLI (`studio`) to generate images (Z-Image-Turbo), game assets (sprites, pixel art, icons, tiles, concept art with transparent backgrounds), short videos (Wan 2.2 I2V), and manage hardware-matched local coding LLMs in LM Studio + pi.
 ---
 
-# Local AI Studio Skill
+# Local AI Studio (`studio`)
 
-This setup has a unified local media and game-dev tool at ~/.local/bin/studio (ComfyUI auto-starts on 127.0.0.1:8188 on demand; all outputs default to ~/AI-Studio/).
+Use `studio` whenever the user wants generated art, sprites, pixel art, textures, icons, concept art, short animated video clips, Godot 4 game scaffolding, or hardware-matched local LLM routing.
 
-## Rules
-- Never stop or break LM Studio on port 1234 — other machines depend on it 24/7.
-- Generate images/assets without unloading LM Studio (Z-Image-Turbo fits alongside it).
+## Important Rules
+- Save generated assets directly into the current project's `assets/` folder using `--out ./assets/<name>.png` and `--quiet` so stdout only prints the final file path.
+- For sprites, characters, enemies, items, and icons, pass `--remove-bg` so they have transparent backgrounds ready for Godot or HTML5 Canvas.
+- For pixel art, use `--style pixel --remove-bg --size 64x64` (or `128x128`).
 - After generating a batch of assets, run `studio free` so VRAM stays clean.
+- When switching LM Studio models with `studio model use` or `studio model auto`, remind the user they can run `studio model restore` to reload whatever model was active beforehand.
 
 ## Commands
 
@@ -44,13 +43,24 @@ studio video ./assets/title.png "slow cinematic camera push, drifting embers" --
 ```
 If VRAM is tight on heavy video clips, pass --unload-llm (it automatically reloads LM Studio afterward).
 
-### 5. Game Engines Available
-- Godot 4.8: `godot` (~/.local/bin/godot). Scaffold with `studio game <name>` into ~/Games/<name>.
+### 5. Hardware-Aware Coding LLMs (LM Studio + pi)
+```bash
+studio models recommend                               # Detect GPU/RAM/drives & suggest models
+studio models setup --role all --dry-run              # Preview download, symlinks, and pi models.json merge
+studio model list                                     # Show role routing, active model, and installed models
+studio model use agent                                # Switch LM Studio to the 'agent' role model
+studio model auto "godot rpg combat refactor"         # Auto-select role and switch
+studio model restore                                  # Restore previously loaded model
+```
+`studio models setup` configures `maxTokens: 16384` and VRAM-safe `contextWindow` in `~/.pi/agent/models.json`, and `studio game` defaults `pi` to `--thinking low` (reasoning models) or `--thinking off` (non-reasoning models).
+
+### 6. Game Engines Available
+- Godot 4.8: `godot` (~/.local/bin/godot). Scaffold with `studio game <name> [--model agent|code|fast|keep] [--thinking low|off]` into ~/Games/<name>.
 - Web / Game Vibes: Follow `omarchy-make-game` in ~/Games/vibes/<name>/ and save generated PNGs into ~/Games/vibes/<name>/assets/.
 
-### 6. Status & Cleanup
+### 7. Status & Cleanup
 ```bash
-studio status   # GPU VRAM, LM Studio, ComfyUI, Godot
+studio status   # GPU VRAM, LM Studio, ComfyUI, Godot, model routing
 studio free     # Unload ComfyUI models from VRAM
 studio stop     # Stop ComfyUI completely
 ```

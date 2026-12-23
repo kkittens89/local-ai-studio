@@ -13,7 +13,15 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-import requests
+try:
+    import requests
+except ImportError:
+    requests = None
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+import model_advisor
 
 HOME = Path.home()
 STUDIO_DIR = HOME / "AI-Studio"
@@ -96,7 +104,14 @@ def parse_size(s: str) -> tuple[int, int]:
     return w, h
 
 
+def _require_requests():
+    if requests is None:
+        raise RuntimeError("Python 'requests' package is required for ComfyUI commands.")
+
+
 def comfy_alive(timeout: float = 1.5) -> bool:
+    if requests is None:
+        return False
     try:
         r = requests.get(f"{COMFY_URL}/system_stats", timeout=timeout)
         return r.status_code == 200
@@ -105,6 +120,7 @@ def comfy_alive(timeout: float = 1.5) -> bool:
 
 
 def ensure_comfy(quiet: bool = False) -> None:
+    _require_requests()
     if comfy_alive():
         return
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -240,13 +256,14 @@ def download_first_output(entry: dict, dest_path: Path, prefer_keys=("videos", "
 
 
 def lm_studio_models() -> list[str]:
-    try:
-        r = requests.get(LM_STUDIO_URL, timeout=2)
-        if r.status_code == 200:
-            return [m.get("id", "") for m in r.json().get("data", [])]
-    except Exception:
-        pass
-    return []
+    if requests is not None:
+        try:
+            r = requests.get(LM_STUDIO_URL, timeout=2)
+            if r.status_code == 200:
+                return [m.get("id", "") for m in r.json().get("data", [])]
+        except Exception:
+            pass
+    return [m.get("identifier") or m.get("modelKey", "") for m in model_advisor._get_loaded_lms_models() if m]
 
 
 def cmd_image(args):
@@ -442,6 +459,12 @@ def cmd_status(_args):
     vids = len(list((STUDIO_DIR / "videos").glob("*"))) if (STUDIO_DIR / "videos").exists() else 0
     asts = len(list((STUDIO_DIR / "assets").glob("*"))) if (STUDIO_DIR / "assets").exists() else 0
     print(f"Outputs:    ~/AI-Studio/ ({imgs} images, {asts} assets, {vids} videos)")
+    routing = model_advisor._load_routing_config().get("roles", {})
+    if routing:
+        summary = ", ".join(f"{r}={info['model_id']}" for r, info in routing.items())
+        print(f"Routing:    {summary}")
+    else:
+        print("Routing:    not configured (run 'studio models recommend')")
 
 
 def cmd_comfy(args):
@@ -519,6 +542,8 @@ def main():
 
     pst = sub.add_parser("stop", help="Free VRAM and stop ComfyUI")
     pst.set_defaults(func=lambda _a: stop_comfy(quiet=False))
+
+    model_advisor.register_subcommands(sub)
 
     args = ap.parse_args()
     args.func(args)
