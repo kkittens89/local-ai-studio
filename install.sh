@@ -50,6 +50,13 @@ command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$
 # Quick guide
 install -m 644 "$SRC/docs/guide.md" "$GUIDE_DST"
 
+# Optional: pi step-progress extension (checklist progress bar + /plan), only if pi is installed
+if command -v pi >/dev/null 2>&1 && [ -f "$SRC/pi-extensions/step-progress/index.ts" ]; then
+  mkdir -p "$HOME/.pi/agent/extensions/step-progress" "$SHARE_DIR/plans"
+  install -m 644 "$SRC/pi-extensions/step-progress/index.ts" "$HOME/.pi/agent/extensions/step-progress/index.ts"
+  echo "Installed pi extension: $HOME/.pi/agent/extensions/step-progress/index.ts (loads on the next pi start/resume)"
+fi
+
 # Optional: coding-agent skills (only if the agent is installed)
 for skills_root in "$HOME/.pi/agent/skills" "$HOME/.hermes/skills"; do
   if [ -d "$skills_root" ]; then

@@ -329,6 +329,76 @@ def rel_time(ts: float | None) -> str:
     return f"{int(d // 86400)}d ago"
 
 
+# ---------------------------------------------------------------- step progress plans
+PLANS_DIR = SHARE_DIR / "plans"
+
+
+def plan_file_for(path: Path | str) -> Path:
+    """Same naming as the pi step-progress extension: sha256(realpath)[:16].json."""
+    import hashlib
+    real = os.path.realpath(str(path))
+    return PLANS_DIR / (hashlib.sha256(real.encode("utf-8")).hexdigest()[:16] + ".json")
+
+
+def _short_dur(ms: float) -> str:
+    s = max(0, int(round(ms / 1000)))
+    if s < 60:
+        return f"{max(1, s)}s"
+    m = int(round(s / 60))
+    if m < 60:
+        return f"{m}m"
+    return f"{m // 60}h{m % 60:02d}m"
+
+
+def read_plan_progress(path: Path | str, live: bool = False) -> dict | None:
+    """Read the checklist saved by the pi step-progress extension for a project."""
+    f = plan_file_for(path)
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    steps = data.get("steps") if isinstance(data, dict) else None
+    if not isinstance(steps, list) or not steps:
+        return None
+    total = len(steps)
+    done = sum(1 for s in steps if isinstance(s, dict) and s.get("status") in ("done", "skipped"))
+    complete = done >= total
+    now_ms = time.time() * 1000
+    try:
+        elapsed = float(data.get("workedMs") or 0)
+        running = data.get("runningSince")
+        if running and live and not complete:
+            elapsed += max(0.0, now_ms - float(running))
+        if elapsed <= 0 and data.get("startedAt"):
+            end = float(data.get("finishedAt") or data.get("savedAt") or now_ms)
+            if live and not complete and not data.get("finishedAt"):
+                end = now_ms
+            elapsed = max(0.0, end - float(data["startedAt"]))
+    except Exception:
+        elapsed = 0.0
+    eta = None
+    if not complete and done > 0 and elapsed > 0:
+        eta = elapsed / done * (total - done)
+    if complete:
+        label = f"{done}/{total} done"
+        short = f"{done}/{total} done"
+    else:
+        label = f"{done}/{total}" + (f" ~{_short_dur(eta)}" if eta is not None else "")
+        short = label
+    cur = ""
+    for i, s in enumerate(steps):
+        if isinstance(s, dict) and s.get("status") == "in_progress":
+            cur = f"step {i + 1}: {s.get('text', '')}"
+            break
+    if not cur and not complete:
+        for i, s in enumerate(steps):
+            if isinstance(s, dict) and s.get("status") == "pending":
+                cur = f"step {i + 1}: {s.get('text', '')}"
+                break
+    return {"done": done, "total": total, "complete": complete, "eta_ms": eta,
+            "elapsed_ms": elapsed, "label": label, "short": short, "current": cur, "file": str(f)}
+
+
 def list_projects() -> list[dict]:
     reg = load_registry().get("projects", {})
     sessions = tmux_sessions()
@@ -403,6 +473,9 @@ def list_projects() -> list[dict]:
             "tmux_session": tmux_name,
             "window_pids": [pr["pid"] for pr in win],
         })
+        prog = read_plan_progress(p, live=status.startswith("LIVE"))
+        out[-1]["plan"] = prog
+        out[-1]["plan_progress"] = prog["label"] if prog else ""
     out.sort(key=lambda d: d["last_active"], reverse=True)
     for i, d in enumerate(out, 1):
         d["number"] = i
@@ -634,10 +707,14 @@ def render_projects_panel(width: int = 48, height: int = 40, projects: list[dict
     lines = [top, row("CURRENT PROJECTS"), "├" + "─" * (inner + 2) + "┤"]
     if not projects:
         lines.append(row("(none yet - make one with option 4)"))
-    name_w = max(6, inner - 3 - 6 - 9 - 8 - 3)
-    for p in projects[: max(1, height - 10)]:
+    shown = projects[: max(1, height - 10)]
+    any_plan = any(p.get("plan_progress") for p in shown)
+    prog_w = max([len(p.get("plan_progress") or "") for p in shown] + [0]) if any_plan else 0
+    name_w = max(6, inner - 3 - 6 - 9 - 8 - 3 - ((prog_w + 1) if any_plan else 0))
+    for p in shown:
         num = f"{p['number']}."
-        lines.append(row(f"{_fit(num, 2)} {_fit(p['name'], name_w)} {_fit(p['engine'], 6)} {_fit(SHORT_STATUS.get(p['status'], p['status']), 9)} {p['last_active_rel']:>8}"))
+        prog = f" {_fit(p.get('plan_progress') or '', prog_w)}" if any_plan else ""
+        lines.append(row(f"{_fit(num, 2)} {_fit(p['name'], name_w)} {_fit(p['engine'], 6)} {_fit(SHORT_STATUS.get(p['status'], p['status']), 9)}{prog} {p['last_active_rel']:>8}"))
     lines.append("├" + "─" * (inner + 2) + "┤")
     latest = projects[0]["name"] if projects else ""
     lines.append(row(f"R   resume latest{(' (' + latest + ')') if latest else ''}"))
@@ -676,7 +753,10 @@ def print_table(projects: list[dict]) -> None:
         print("No projects found. Create one with 'studio game <name>' or add one with 'studio project add <path>'.")
         return
     name_w = max(7, max(len(p["name"]) for p in projects))
-    print(f"{'#':<3} {'PROJECT':<{name_w}}  {'ENGINE':<7} {'STATUS':<14} {'SESSIONS':<8} {'LAST ACTIVE':<11} MODEL")
+    any_plan = any(p.get("plan_progress") for p in projects)
+    prog_w = max([len(p.get("plan_progress") or "") for p in projects] + [8]) if any_plan else 0
+    prog_h = f" {'PROGRESS':<{prog_w}}" if any_plan else ""
+    print(f"{'#':<3} {'PROJECT':<{name_w}}  {'ENGINE':<7} {'STATUS':<14}{prog_h} {'SESSIONS':<8} {'LAST ACTIVE':<11} MODEL")
     for p in projects:
         model = p["model"] or "-"
         extra = ""
@@ -684,9 +764,11 @@ def print_table(projects: list[dict]) -> None:
             extra = f"  (pi PID {', '.join(map(str, p['window_pids']))})"
         elif p["tmux_session"]:
             extra = f"  (tmux {p['tmux_session']})"
-        print(f"{p['number']:<3} {p['name']:<{name_w}}  {p['engine']:<7} {p['status']:<14} {p['sessions']:<8} {p['last_active_rel']:<11} {model}{extra}")
+        print(f"{p['number']:<3} {p['name']:<{name_w}}  {p['engine']:<7} {p['status']:<14}{(f" {(p.get('plan_progress') or '-'):<{prog_w}}") if any_plan else ""} {p['sessions']:<8} {p['last_active_rel']:<11} {model}{extra}")
     print()
     if tmux_bin():
+        if any_plan:
+            print("PROGRESS = pi step checklist (done/total, ~rough time left); details: /plan inside pi")
         print("Resume: studio resume [name|#]   Open: studio project open <name|#>   Add: studio project add <path>")
         print("Resumed projects run inside tmux, so closing the window keeps pi working.")
     else:

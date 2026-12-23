@@ -276,3 +276,17 @@ Status values: `LIVE (tmux)` = `pi` is running in a persistent `studio-<name>` t
 When `tmux` is installed, resumed projects (and `pi` launched by `studio game`) run inside a tmux session named `studio-<name>`, so closing the terminal window keeps `pi` working; reopen it with `studio resume <name>` or `studio` -> `R`. Detach without stopping with `Ctrl+B`, then `D`. Without `tmux`, `pi` runs directly in the window and closing it stops the current turn, but `pi -c` still restores the chat history. `studio game` accepts `--no-tmux` to skip tmux.
 
 The interactive `studio` menu shows a **CURRENT PROJECTS** side panel on the right when the terminal is at least 92 columns wide (stacked below the menu on narrower terminals). Shortcuts: `R` resume the latest project, `r1` / `r2` ... resume project #N, `o1` / `o2` ... open project #N, `p` full projects list, `q` quit. Menu entries are chosen by typing their number (for example `3`, `3D`, `10`).
+
+## pi Step Progress Bar (`plan` tool + `/plan`)
+
+The `pi` extension in `pi-extensions/step-progress/` (installed to `~/.pi/agent/extensions/step-progress/` by `install.sh` when `pi` is present) gives `pi` one small `plan` tool so you can see how far a task is and roughly how long is left:
+
+- Before multi-step work, `pi` calls `plan` with `{"action":"set","steps":["...","..."]}`, then `{"action":"start","step":N}` / `{"action":"done","step":N}` as it goes (`add` appends a step, `skip`, `show`, `clear` also work). The checklist rule is added through the tool's own prompt guidelines, so no `AGENTS.md` edit is needed.
+- A live bar sits below the editor, for example:
+  - `[░░░░░░░░░░] 0/6 steps · step 1: Inspect project · elapsed 5s · estimating...`
+  - `[█████░░░░░] 3/6 steps · step 4: Add input map · elapsed 3m 00s · ~3m 00s left`
+  - `[██████████] 6/6 done · 4m 12s`
+  - The rough ETA uses the average working time per finished step and is always prefixed with `~`. Idle pauses are not counted; while `pi` waits for you the bar shows `paused`.
+- `/plan` shows the checklist, `/plan clear` removes it, `/plan done N`, `/plan start N`, `/plan skip N` adjust it, and `/plan hide` / `/plan bar` hide or show the bar.
+- The checklist is saved in the `pi` session (so `pi -c` / `studio resume` restores it) and mirrored to `~/.local/share/local-ai-studio/plans/<hash>.json`, never inside the project folder. `studio projects` then adds a `PROGRESS` column and the **CURRENT PROJECTS** panel shows e.g. `4/6 ~2m` next to the project.
+- It loads the next time `pi` starts or is resumed; an already running `pi` keeps its current extensions until restarted.

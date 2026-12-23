@@ -92,3 +92,17 @@ studio project add <path>
 - Resumed projects and `studio game` launches run `pi` inside a persistent tmux session `studio-<name>` when tmux is installed, so closing the terminal does not stop `pi`. Tell the user to reopen with `studio` -> `R` or `studio resume <name>`.
 - If a project is `LIVE (window)`, do not start another `pi` for it; point the user to the existing window. Never kill or restart a user's running `pi` process.
 - The interactive `studio` menu shows a CURRENT PROJECTS side panel (>= 92 columns) with shortcuts `R`, `rN`, `oN`, `p`.
+
+## pi Step Progress Bar (`plan` tool + `/plan`)
+
+The `pi` extension in `pi-extensions/step-progress/` (installed to `~/.pi/agent/extensions/step-progress/` by `install.sh` when `pi` is present) gives `pi` one small `plan` tool so you can see how far a task is and roughly how long is left:
+
+- Before multi-step work, `pi` calls `plan` with `{"action":"set","steps":["...","..."]}`, then `{"action":"start","step":N}` / `{"action":"done","step":N}` as it goes (`add` appends a step, `skip`, `show`, `clear` also work). The checklist rule is added through the tool's own prompt guidelines, so no `AGENTS.md` edit is needed.
+- A live bar sits below the editor, for example:
+  - `[░░░░░░░░░░] 0/6 steps · step 1: Inspect project · elapsed 5s · estimating...`
+  - `[█████░░░░░] 3/6 steps · step 4: Add input map · elapsed 3m 00s · ~3m 00s left`
+  - `[██████████] 6/6 done · 4m 12s`
+  - The rough ETA uses the average working time per finished step and is always prefixed with `~`. Idle pauses are not counted; while `pi` waits for you the bar shows `paused`.
+- `/plan` shows the checklist, `/plan clear` removes it, `/plan done N`, `/plan start N`, `/plan skip N` adjust it, and `/plan hide` / `/plan bar` hide or show the bar.
+- The checklist is saved in the `pi` session (so `pi -c` / `studio resume` restores it) and mirrored to `~/.local/share/local-ai-studio/plans/<hash>.json`, never inside the project folder. `studio projects` then adds a `PROGRESS` column and the **CURRENT PROJECTS** panel shows e.g. `4/6 ~2m` next to the project.
+- It loads the next time `pi` starts or is resumed; an already running `pi` keeps its current extensions until restarted.
