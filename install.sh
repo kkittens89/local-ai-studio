@@ -12,7 +12,7 @@ GUIDE_DST="$HOME/Documents/Local AI Studio Guide.md"
 echo "Installing Local AI Studio into $HOME ..."
 
 mkdir -p "$BIN_DIR" "$SHARE_DIR/workflows" "$SHARE_DIR/data" "$APPS_DIR" \
-  "$HOME/AI-Studio/images" "$HOME/AI-Studio/assets" "$HOME/AI-Studio/videos" "$HOME/AI-Studio/workflows" \
+  "$HOME/AI-Studio/images" "$HOME/AI-Studio/assets" "$HOME/AI-Studio/videos" "$HOME/AI-Studio/3d" "$HOME/AI-Studio/workflows" \
   "$HOME/Documents" "$HOME/Games"
 
 # Launcher
@@ -22,6 +22,8 @@ install -m 755 "$SRC/bin/studio" "$BIN_DIR/studio"
 install -m 755 "$SRC/lib/studio_cli.py" "$SHARE_DIR/studio_cli.py"
 install -m 755 "$SRC/lib/model_advisor.py" "$SHARE_DIR/model_advisor.py"
 install -m 755 "$SRC/lib/asset_tools.py" "$SHARE_DIR/asset_tools.py"
+install -m 755 "$SRC/lib/studio_3d.py" "$SHARE_DIR/studio_3d.py"
+install -m 755 "$SRC/lib/mesh_tools.py" "$SHARE_DIR/mesh_tools.py"
 install -m 644 "$SRC/data/models_catalog.json" "$SHARE_DIR/data/models_catalog.json"
 install -m 644 "$SRC/workflows/"*.json "$SHARE_DIR/workflows/"
 install -m 644 "$SRC/workflows/"*.json "$HOME/AI-Studio/workflows/"
@@ -33,7 +35,7 @@ else
   PY="/usr/bin/env python3"
   echo "Note: $VENV_PY not found; using system python3 (needs: requests, Pillow, numpy for ComfyUI commands)."
 fi
-for f in "$SHARE_DIR/studio_cli.py" "$SHARE_DIR/model_advisor.py" "$SHARE_DIR/asset_tools.py"; do
+for f in "$SHARE_DIR/studio_cli.py" "$SHARE_DIR/model_advisor.py" "$SHARE_DIR/asset_tools.py" "$SHARE_DIR/studio_3d.py"; do
   sed -i "1s|^#!.*|#!$PY|" "$f"
 done
 
@@ -75,4 +77,9 @@ esac
 
 echo "Done. Run 'studio' (or open 'Local AI Studio' from your app launcher)."
 echo "Tip: Run 'studio models recommend' to see local coding LLMs matched to your GPU & storage."
+if [ -x "$HOME/.local/share/studio-3d-venv/bin/python" ]; then
+  sed -i "1s|^#!.*|#!$HOME/.local/share/studio-3d-venv/bin/python|" "$SHARE_DIR/mesh_tools.py"
+else
+  echo "Tip: For 3D mesh repair (studio 3d), create ~/.local/share/studio-3d-venv with: uv venv --python 3.12 ~/.local/share/studio-3d-venv && uv pip install --python ~/.local/share/studio-3d-venv/bin/python trimesh manifold3d scipy networkx lxml"
+fi
 echo "Guide: $GUIDE_DST"

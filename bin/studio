@@ -22,6 +22,7 @@ Usage:
   studio image "prompt" [options]         Generate an image (Z-Image-Turbo)
   studio asset "prompt" [options]         Generate a game asset (sprite/pixel/tile/icon/concept)
   studio video IMAGE "prompt" [options]   Animate an image to MP4 (Wan 2.2 14B 4-step)
+  studio 3d [text|image|cad|repair|slice|status]  3D printables (Hunyuan3D / TRELLIS.2 / OpenSCAD)
   studio game [name] [options]            Scaffold a Godot or Web game + launch pi/hermes
                                             Options: --model <auto|agent|code|fast|heavy|id|keep>
                                                      --thinking <off|minimal|low|medium|high>
@@ -186,6 +187,7 @@ interactive_menu() {
       "1. Make an image" \
       "2. Make a video (from an image)" \
       "3. Make game assets (sprite / pixel art / tile / icon)" \
+      "3D. 3D Printable (Hunyuan3D / OpenSCAD / STL)" \
       "4. Make a game with AI (pi / hermes)" \
       "5. Recommend & set up models (for this PC)" \
       "6. Switch coding model" \
@@ -234,6 +236,56 @@ interactive_menu() {
           rmbg=(--remove-bg)
         fi
         "$CLI" asset "$prompt" --style "$style" --size "$size" "${rmbg[@]}" || true
+        read -rp "Press Enter to return to menu..."
+        ;;
+      3D*)
+        act3d=$(gum choose --header "3D Printable workflow:" \
+          "Text -> 3D printable STL (Z-Image + Hunyuan3D / TRELLIS.2)" \
+          "Image -> 3D printable STL (Hunyuan3D / TRELLIS.2)" \
+          "Parametric functional part (OpenSCAD + local LLM)" \
+          "Repair & scale existing mesh (.glb/.obj/.stl -> .stl)" \
+          "3D Status (models, OpenSCAD, slicer)" \
+          "Back to menu") || continue
+        case "$act3d" in
+          Text*)
+            prompt=$(gum input --width 80 --placeholder "e.g. cute low-poly dragon figurine" --prompt "Object: ") || continue
+            [ -z "$prompt" ] && continue
+            eng=$(gum choose --header "3D Engine:" "hunyuan" "trellis2") || continue
+            hmm=$(gum input --width 20 --value "80" --prompt "Height (mm): ") || continue
+            open_flag=()
+            gum confirm "Open finished STL in slicer?" && open_flag=(--open)
+            "$CLI" 3d text "$prompt" --engine "$eng" --height-mm "${hmm:-80}" "${open_flag[@]}" || true
+            ;;
+          Image*)
+            img=$(gum input --width 80 --placeholder "/path/to/image.png" --prompt "Image: ") || continue
+            [ -z "$img" ] && continue
+            eng=$(gum choose --header "3D Engine:" "hunyuan" "trellis2") || continue
+            hmm=$(gum input --width 20 --value "80" --prompt "Height (mm): ") || continue
+            open_flag=()
+            gum confirm "Open finished STL in slicer?" && open_flag=(--open)
+            "$CLI" 3d image "$img" --engine "$eng" --height-mm "${hmm:-80}" "${open_flag[@]}" || true
+            ;;
+          Parametric*)
+            prompt=$(gum input --width 80 --placeholder "e.g. 60x40x30mm cable organizer box with 2.5mm walls" --prompt "Part: ") || continue
+            [ -z "$prompt" ] && continue
+            open_flag=()
+            gum confirm "Open finished STL in slicer?" && open_flag=(--open)
+            "$CLI" 3d cad "$prompt" "${open_flag[@]}" || true
+            ;;
+          Repair*)
+            mf=$(gum input --width 80 --placeholder "/path/to/model.glb" --prompt "Mesh file: ") || continue
+            [ -z "$mf" ] && continue
+            hmm=$(gum input --width 20 --value "80" --prompt "Height (mm, blank=keep): ") || continue
+            h_flag=()
+            [ -n "$hmm" ] && h_flag=(--height-mm "$hmm")
+            open_flag=()
+            gum confirm "Open repaired STL in slicer?" && open_flag=(--open)
+            "$CLI" 3d repair "$mf" "${h_flag[@]}" "${open_flag[@]}" || true
+            ;;
+          3D*)
+            "$CLI" 3d status || true
+            ;;
+        esac
         read -rp "Press Enter to return to menu..."
         ;;
       4.*)
@@ -332,7 +384,7 @@ fi
 cmd="$1"
 shift
 case "$cmd" in
-  image|asset|video|comfy|status|free|stop|models|recommend|model|_helper)
+  image|asset|video|3d|comfy|status|free|stop|models|recommend|model|_helper)
     exec "$CLI" "$cmd" "$@"
     ;;
   game)

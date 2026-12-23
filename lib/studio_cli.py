@@ -22,6 +22,7 @@ _THIS_DIR = str(Path(__file__).resolve().parent)
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 import model_advisor
+import studio_3d
 
 HOME = Path.home()
 STUDIO_DIR = HOME / "AI-Studio"
@@ -458,7 +459,8 @@ def cmd_status(_args):
     imgs = len(list((STUDIO_DIR / "images").glob("*"))) if (STUDIO_DIR / "images").exists() else 0
     vids = len(list((STUDIO_DIR / "videos").glob("*"))) if (STUDIO_DIR / "videos").exists() else 0
     asts = len(list((STUDIO_DIR / "assets").glob("*"))) if (STUDIO_DIR / "assets").exists() else 0
-    print(f"Outputs:    ~/AI-Studio/ ({imgs} images, {asts} assets, {vids} videos)")
+    m3d = len(list((STUDIO_DIR / "3d").glob("*"))) if (STUDIO_DIR / "3d").exists() else 0
+    print(f"Outputs:    ~/AI-Studio/ ({imgs} images, {asts} assets, {vids} videos, {m3d} 3d)")
     routing = model_advisor._load_routing_config().get("roles", {})
     if routing:
         summary = ", ".join(f"{r}={info['model_id']}" for r, info in routing.items())
@@ -544,6 +546,7 @@ def main():
     pst.set_defaults(func=lambda _a: stop_comfy(quiet=False))
 
     model_advisor.register_subcommands(sub)
+    studio_3d.register_subcommands(sub, sys.modules[__name__])
 
     args = ap.parse_args()
     args.func(args)

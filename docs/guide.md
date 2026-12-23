@@ -36,6 +36,7 @@ On 16 GB GPUs with Flash Attention and a `q8_0` KV cache: Devstral Small 2 24B (
 - Images: `~/AI-Studio/images/`
 - Game assets: `~/AI-Studio/assets/`
 - Videos: `~/AI-Studio/videos/`
+- 3D printables: `~/AI-Studio/3d/`
 - Games: `~/Games/<name>/` (Godot 4.8) or `~/Games/vibes/<name>/` (Web / Game Vibes)
 - Model routing config: `~/.config/local-ai-studio/models.json`
 - ComfyUI editor: `studio comfy open` -> `http://127.0.0.1:8188`
@@ -56,3 +57,10 @@ Run `studio game my-rpg` (or `studio game my-rpg --model agent --thinking off`) 
 - Check or restore LM Studio's active model: `studio model current` / `studio model restore`
 - GPU feels warm or VRAM is full: `studio stop` (stops ComfyUI, leaves LM Studio untouched)
 - View ComfyUI logs: `studio comfy logs`
+
+## 3D Printables (`studio 3d`)
+- **Figurines & decorative prints:** `studio 3d text "owl figurine" --height-mm 80 --open` (uses Z-Image-Turbo + Hunyuan3D 2.1 by default, or add `--engine trellis2` for sharper mechanical edges).
+- **Functional parts with real mm dimensions:** `studio 3d cad "50x30x20mm wall hook with two 4mm screw holes" --open` (saves both `.scad` and `.stl` so you can tweak dimensions; use `--scad file.scad` to compile offline).
+- **Repair & scale any mesh:** `studio 3d repair model.glb --height-mm 90 --open` (fixes holes, drops flat onto `z = 0`, checks **Elegoo Centauri Carbon 2** `256 x 256 x 256 mm` build volume, and opens in ElegooSlicer).
+- **Multi-color tip:** For Elegoo CANVAS multi-color prints, paint zones directly on the repaired `.stl` inside ElegooSlicer.
+- Check installed 3D models & tools: `studio 3d status`

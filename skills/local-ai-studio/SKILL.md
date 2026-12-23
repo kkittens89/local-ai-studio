@@ -67,3 +67,17 @@ studio status   # GPU VRAM, LM Studio, ComfyUI, Godot, model routing
 studio free     # Unload ComfyUI models from VRAM
 studio stop     # Stop ComfyUI completely
 ```
+
+### 8. 3D Printables (Hunyuan3D 2.1, TRELLIS.2, OpenSCAD, STL Repair)
+```bash
+studio 3d status
+studio 3d text "cute dragon figurine" --engine hunyuan --height-mm 80 --open
+studio 3d image ./ref.png --engine trellis2 --height-mm 100 --open
+studio 3d cad "60x40x25mm desk cable clip with 2.5mm walls" --open
+studio 3d cad --scad ./part.scad --out ./part.stl
+studio 3d repair ./model.glb --height-mm 80 --repair-mode auto --printer cc2 --open
+studio 3d slice ./model.stl [--dry-run]
+```
+- Use `text`/`image` (`hunyuan` fast ~1.5 min default, or `trellis2` sharper detail) for organic/decorative prints; use `cad` (OpenSCAD + Manifold) for dimensional functional parts.
+- Default build-volume check is `--printer cc2` (Elegoo Centauri Carbon 2: `256 x 256 x 256 mm`). Outputs live in `~/AI-Studio/3d/`.
+- For multi-color (CANVAS) prints, color-paint the repaired `.stl` in ElegooSlicer rather than baking AI textures.

@@ -230,3 +230,28 @@ skills/local-ai-studio/SKILL.md agent skill for pi / hermes
 docs/guide.md                   quick guide
 install.sh                      installer
 ```
+
+## 3D Printables (`studio 3d`)
+
+Generate watertight, slicer-ready `.stl` (and `.3mf`) files locally on 16 GB+ GPUs and send them straight to your slicer (ElegooSlicer, OrcaSlicer, PrusaSlicer, etc.).
+
+- **Organic models, figurines & props (`text` / `image`):**
+  - **Hunyuan3D 2.1 (shape-only, default):** fast (~1.5 min), single ~7.4 GB checkpoint (`hunyuan_3d_v2.1.safetensors` in `ComfyUI/models/checkpoints/`), fits comfortably in ~10 GB VRAM.
+  - **TRELLIS.2 (INT8 shape-only, `--engine trellis2`):** sharper hard-surface detail via BiRefNet + DINOv3 + TRELLIS.2 INT8 (~8.0 GB across 4 non-gated Comfy-Org weights).
+- **Functional parts with exact millimeter dimensions (`cad`):**
+  - **OpenSCAD (Manifold backend):** generates parametric `.scad` code via your loaded LM Studio coding model (or compiles any existing `.scad` file offline with `--scad`) and saves both `.scad` and `.stl` together so dimensions are easy to tweak.
+- **Automatic FDM print-prep (`lib/mesh_tools.py`):**
+  - Converts `.glb`/`.obj`/`.ply`/`.stl`/`.3mf` -> `.stl`, merges vertices, removes floating debris, fills holes (with automatic solid voxel-remesh fallback if needed), rotates Y-up glTF meshes to Z-up, centers X/Y with `min_z = 0.0`, scales to your target millimeters, and checks build volume (default `--printer cc2`: **Elegoo Centauri Carbon 2 — 256 x 256 x 256 mm**).
+  - *Multi-color tip:* For multi-material printers (such as Elegoo CANVAS), color-paint the clean `.stl` directly inside your slicer rather than relying on AI-baked textures.
+
+```bash
+studio 3d status
+studio 3d text "cute low-poly dragon figurine" --height-mm 80 --open
+studio 3d image ./concept.png --engine trellis2 --height-mm 100 --open
+studio 3d cad "60x40x30mm cable organizer box with 2.5mm walls and 10mm cable slot" --open
+studio 3d cad --scad ./bracket.scad --out ./bracket.stl
+studio 3d repair ./raw.glb --height-mm 90 --repair-mode auto --open
+studio 3d slice ./model.stl
+```
+
+Outputs are saved under `~/AI-Studio/3d/` (concept image / `.glb` / `.scad` / repaired `.stl` kept together per run).
