@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Local AI Studio installer (no sudo). Safe to re-run.
+set -euo pipefail
+
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN_DIR="$HOME/.local/bin"
+SHARE_DIR="$HOME/.local/share/local-ai-studio"
+APPS_DIR="$HOME/.local/share/applications"
+VENV_PY="$HOME/.local/share/comfyui-venv/bin/python"
+GUIDE_DST="$HOME/Documents/Local AI Studio Guide.md"
+
+echo "Installing Local AI Studio into $HOME ..."
+
+mkdir -p "$BIN_DIR" "$SHARE_DIR/workflows" "$APPS_DIR" \
+  "$HOME/AI-Studio/images" "$HOME/AI-Studio/assets" "$HOME/AI-Studio/videos" "$HOME/AI-Studio/workflows" \
+  "$HOME/Documents" "$HOME/Games"
+
+# Launcher
+install -m 755 "$SRC/bin/studio" "$BIN_DIR/studio"
+
+# Python helpers
+install -m 755 "$SRC/lib/studio_cli.py" "$SHARE_DIR/studio_cli.py"
+install -m 755 "$SRC/lib/asset_tools.py" "$SHARE_DIR/asset_tools.py"
+install -m 644 "$SRC/workflows/"*.json "$SHARE_DIR/workflows/"
+install -m 644 "$SRC/workflows/"*.json "$HOME/AI-Studio/workflows/"
+
+# Use the ComfyUI Python environment (has requests / Pillow / numpy) when present
+if [ -x "$VENV_PY" ]; then
+  PY="$VENV_PY"
+else
+  PY="/usr/bin/env python3"
+  echo "Note: $VENV_PY not found; using system python3 (needs: requests, Pillow, numpy)."
+fi
+for f in "$SHARE_DIR/studio_cli.py" "$SHARE_DIR/asset_tools.py"; do
+  sed -i "1s|^#!.*|#!$PY|" "$f"
+done
+
+# Desktop launchers (expand @HOME@)
+for d in local-ai-studio.desktop godot.desktop; do
+  sed "s|@HOME@|$HOME|g" "$SRC/desktop/$d" > "$APPS_DIR/$d"
+  chmod 644 "$APPS_DIR/$d"
+done
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+
+# Quick guide
+install -m 644 "$SRC/docs/guide.md" "$GUIDE_DST"
+
+# Optional: coding-agent skills (only if the agent is installed)
+for skills_root in "$HOME/.pi/agent/skills" "$HOME/.hermes/skills"; do
+  if [ -d "$skills_root" ]; then
+    mkdir -p "$skills_root/local-ai-studio"
+    install -m 644 "$SRC/skills/local-ai-studio/SKILL.md" "$skills_root/local-ai-studio/SKILL.md"
+    echo "Installed skill: $skills_root/local-ai-studio/SKILL.md"
+  fi
+done
+
+# Configuration hints
+if [ -z "${COMFYUI_DIR:-}" ] && [ ! -d "$HOME/ComfyUI" ]; then
+  found=""
+  for c in /run/media/"${USER:-$(id -un)}"/*/AI/ComfyUI /media/"${USER:-$(id -un)}"/*/AI/ComfyUI; do
+    [ -d "$c" ] && { found="$c"; break; }
+  done
+  if [ -n "$found" ]; then
+    echo "ComfyUI detected at: $found"
+  else
+    echo "Note: ComfyUI not auto-detected. Set COMFYUI_DIR=/path/to/ComfyUI (it should contain start-comfyui.sh, or set COMFYUI_START)."
+  fi
+fi
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *) echo "Note: $BIN_DIR is not on PATH; add it to use the 'studio' command." ;;
+esac
+
+echo "Done. Run 'studio' (or open 'Local AI Studio' from your app launcher). Guide: $GUIDE_DST"

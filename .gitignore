@@ -1,0 +1,33 @@
+# Model weights
+*.safetensors
+*.ckpt
+*.gguf
+*.pt
+*.pth
+*.bin
+
+# Generated media / outputs
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.mp4
+*.webm
+*.gif
+
+# Logs
+*.log
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Secrets / local config
+.env
+.env.*
+
+# Backups and OS junk
+*.bak-*
+.DS_Store

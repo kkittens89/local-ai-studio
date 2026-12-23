@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Local AI Studio
+Comment=Generate local AI images, videos, game assets, and games
+Exec=foot -T "Local AI Studio" -e @HOME@/.local/bin/studio
+Icon=applications-graphics
+Categories=Graphics;Development;Game;
+Terminal=false
+StartupNotify=true

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Godot Engine 4.8
+Comment=Open source 2D and 3D game engine
+Exec=@HOME@/.local/bin/godot %f
+Icon=godot
+Categories=Development;IDE;Game;
+Terminal=false
+StartupNotify=true
+StartupWMClass=Godot
