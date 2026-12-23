@@ -24,6 +24,8 @@ Run `studio models recommend` to detect your GPU VRAM, system RAM, and storage d
 
 Run `studio models setup --role all` when you are ready to download them onto a secondary storage drive, symlink them into LM Studio, and wire them into `~/.pi/agent/models.json` with `maxTokens: 16384` (preventing reasoning models from truncating mid-thought).
 
+`studio model use`, `studio model auto`, and `studio model restore` load models with `--parallel 1` (override with `STUDIO_LLM_PARALLEL`) and first ask a running ComfyUI to free its VRAM, so the LLM gets the whole GPU. On 16 GB GPUs, Devstral Small 2 24B (Q3_K_M) uses a 16K context window, which fits safely; 24K+ can run out of memory.
+
 ## Where Your Files Go
 - Images: `~/AI-Studio/images/`
 - Game assets: `~/AI-Studio/assets/`

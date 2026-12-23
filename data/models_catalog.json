@@ -262,7 +262,7 @@
       "quant": "Q3_K_M",
       "size_gb": 11.47,
       "min_vram_gb": 16,
-      "context_window": 32768,
+      "context_window": 16384,
       "max_tokens": 16384,
       "reasoning": false,
       "default_thinking": "off",
@@ -271,7 +271,7 @@
         "godot",
         "refactor"
       ],
-      "notes": "Purpose-built 24B agentic coder quantized to Q3_K_M so weights + 32K context fit cleanly in 16 GB VRAM."
+      "notes": "Purpose-built 24B agentic coder quantized to Q3_K_M. 16K context fits safely on 16 GB GPUs with an unquantized KV cache; 24K+ can run out of memory allocating compute buffers."
     },
     "devstral-small-2-24b-q4": {
       "id": "devstral-small-2-24b-instruct-2512",

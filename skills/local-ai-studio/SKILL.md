@@ -53,6 +53,7 @@ studio model auto "godot rpg combat refactor"         # Auto-select role and swi
 studio model restore                                  # Restore previously loaded model
 ```
 `studio models setup` configures `maxTokens: 16384` and VRAM-safe `contextWindow` in `~/.pi/agent/models.json`, and `studio game` defaults `pi` to `--thinking low` (reasoning models) or `--thinking off` (non-reasoning models).
+`studio model use/auto/restore` load with `lms load --gpu max --parallel 1` (override with `STUDIO_LLM_PARALLEL`) and first free VRAM from a running ComfyUI via `POST /free` (skipped silently if ComfyUI is not running). On 16 GB GPUs, Devstral Small 2 24B (Q3_K_M) is set to a 16K context window.
 
 ### 6. Game Engines Available
 - Godot 4.8: `godot` (~/.local/bin/godot). Scaffold with `studio game <name> [--model agent|code|fast|keep] [--thinking low|off]` into ~/Games/<name>.

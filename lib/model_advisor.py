@@ -863,11 +863,40 @@ def _resolve_target_model(target: str, routing: dict[str, Any]) -> dict[str, Any
     }
 
 
+def _llm_parallel() -> str:
+    """Concurrent prediction slots for lms load. Default 1 keeps KV-cache VRAM small on constrained GPUs."""
+    return (os.environ.get("STUDIO_LLM_PARALLEL", "1") or "1").strip()
+
+
+def _free_comfy_vram_for_llm() -> None:
+    """Ask a running ComfyUI to unload its models and free VRAM before LM Studio loads an LLM.
+
+    Silently does nothing when ComfyUI is not running or not reachable.
+    """
+    comfy_url = (
+        os.environ.get("COMFY_URL") or os.environ.get("STUDIO_COMFY_URL") or "http://127.0.0.1:8188"
+    ).rstrip("/")
+    payload = json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{comfy_url}/free",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            if resp.status == 200:
+                print("Freed ComfyUI VRAM before switching the LM Studio model.")
+    except Exception:
+        pass
+
+
 def _switch_to_model(target_info: dict[str, Any], dry_run: bool = False) -> None:
     loaded = _get_loaded_lms_models()
     want_id = target_info["model_id"]
     want_key = target_info.get("lms_key") or want_id
     ctx = str(target_info.get("context_length") or 32768)
+    parallel = _llm_parallel()
 
     for m in loaded:
         cur_id = str(m.get("identifier") or "")
@@ -877,12 +906,14 @@ def _switch_to_model(target_info: dict[str, Any], dry_run: bool = False) -> None
             return
 
     if dry_run:
-        print(f"[dry-run] Would load {want_key} (id={want_id}, --gpu max --context-length {ctx})")
+        print(f"[dry-run] Would load {want_key} (id={want_id}, --gpu max --context-length {ctx} --parallel {parallel})")
         return
 
     lms_bin = find_lms_bin()
     if not lms_bin:
         raise SystemExit("LM Studio CLI ('lms') not found. Install LM Studio or add ~/.lmstudio/bin to PATH.")
+
+    _free_comfy_vram_for_llm()
 
     prev_saved = False
     if loaded:
@@ -904,14 +935,14 @@ def _switch_to_model(target_info: dict[str, Any], dry_run: bool = False) -> None
             prev_saved = True
         subprocess.run([lms_bin, "unload", "--all"], check=False)
 
-    print(f"Loading {target_info.get('name', want_id)} (--gpu max --context-length {ctx})...")
-    cmd = [lms_bin, "load", want_key, "--gpu", "max", "--context-length", ctx, "--yes"]
+    print(f"Loading {target_info.get('name', want_id)} (--gpu max --context-length {ctx} --parallel {parallel})...")
+    cmd = [lms_bin, "load", want_key, "--gpu", "max", "--context-length", ctx, "--parallel", parallel, "--yes"]
     if want_id and want_id != want_key:
         cmd.extend(["--identifier", want_id])
     proc = subprocess.run(cmd, check=False)
     if proc.returncode != 0 and want_key != want_id:
         subprocess.run(
-            [lms_bin, "load", want_id, "--gpu", "max", "--context-length", ctx, "--yes"],
+            [lms_bin, "load", want_id, "--gpu", "max", "--context-length", ctx, "--parallel", parallel, "--yes"],
             check=True,
         )
     elif proc.returncode != 0:
@@ -1007,12 +1038,17 @@ def cmd_model(args: argparse.Namespace) -> None:
         if args.dry_run:
             print(f"[dry-run] Would restore: {prev}")
             return
+        _free_comfy_vram_for_llm()
         subprocess.run([lms_bin, "unload", "--all"], check=False)
         for item in prev:
             key = item["key"]
             ctx = str(item.get("context_length") or os.environ.get("STUDIO_LLM_CTX", "32768"))
-            print(f"Restoring {key} (ctx {ctx})...")
-            subprocess.run([lms_bin, "load", key, "--context-length", ctx, "--yes"], check=False)
+            parallel = str(item.get("parallel") or _llm_parallel())
+            print(f"Restoring {key} (ctx {ctx}, parallel {parallel})...")
+            subprocess.run(
+                [lms_bin, "load", key, "--context-length", ctx, "--parallel", parallel, "--yes"],
+                check=False,
+            )
         state_path.unlink(missing_ok=True)
         print("Restored previous LM Studio model.")
         return

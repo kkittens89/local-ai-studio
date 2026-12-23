@@ -8,7 +8,7 @@ Everything is driven by one command: **`studio`** (or the **Local AI Studio** ap
 
 - **Hardware-aware LLM advisor** – detects your GPU VRAM (NVIDIA / AMD / Apple Silicon / CPU), system RAM, CPU cores, and mounted storage drives, then recommends GGUF coding models matched to your hardware tier (`<=8 GB`, `12 GB`, `16 GB`, `24 GB`, `48 GB+`).
 - **One-command LM Studio + `pi` integration** – `studio models setup` downloads verified GGUFs onto your largest storage drive (keeping `/home` lean), symlinks them into LM Studio, merges them into `~/.pi/agent/models.json` with `maxTokens: 16384` and VRAM-safe context windows, and writes role-based routing (`agent`, `code`, `fast`, `heavy`).
-- **Smart model switching & restore** – `studio model use <role>` and `studio model auto "<task>"` load the right model with `--gpu max` and safe context length, and `studio model restore` puts back whatever model was loaded beforehand.
+- **Smart model switching & restore** – `studio model use <role>` and `studio model auto "<task>"` load the right model with `--gpu max`, `--parallel 1`, and safe context length, and `studio model restore` puts back whatever model was loaded beforehand.
 - **Images** – fast text-to-image with Z-Image-Turbo through the ComfyUI API.
 - **Game assets** – sprites, pixel art, icons, tiles, and concept art, with optional background removal, trimming, pixelizing, and palette reduction.
 - **Sprite-sheet tools** – `asset_tools.py` can post-process images, pack sprites into sheets, and slice sheets into tiles.
@@ -84,7 +84,7 @@ Switch models by role or task:
 ```bash
 studio model list                                  # Configured roles, active LLM, and lms ls
 studio model current                               # Currently loaded LM Studio model
-studio model use agent                             # Load the 'agent' role model (--gpu max, safe ctx)
+studio model use agent                             # Load the 'agent' role model (--gpu max --parallel 1, safe ctx)
 studio model auto "godot rpg combat refactor"      # Auto-pick role for a task and load it
 studio model restore                               # Reload whichever model was active beforehand
 ```
@@ -97,6 +97,12 @@ Local AI Studio prevents this automatically:
 - `studio models setup` writes `maxTokens: 16384` and VRAM-safe `contextWindow` values into `~/.pi/agent/models.json` (backing up your existing file and preserving all other providers/models).
 - `studio game` launches `pi` with `--thinking low` for reasoning models and `--thinking off` for non-reasoning models (override anytime with `--thinking <level>` or `STUDIO_PI_THINKING`).
 
+### VRAM-safe model loading (`--parallel 1` + ComfyUI cleanup)
+
+- `studio model use`, `studio model auto`, and `studio model restore` pass `--parallel 1` to `lms load` so LM Studio does not fall back to its default of 4 parallel slots, which multiplies KV-cache VRAM on smaller GPUs. Override with `STUDIO_LLM_PARALLEL`.
+- Before unloading or loading an LLM, the same commands ask a running ComfyUI to unload its models via `POST /free`. ComfyUI can quietly hold several GB of VRAM in the background. If ComfyUI is not running, this is skipped silently. `--dry-run` never calls ComfyUI or `lms`.
+- On 16 GB GPUs, Devstral Small 2 24B (Q3_K_M) is catalogued at a 16K context window: 16K fits safely with an unquantized KV cache, while 24K+ can run out of memory allocating compute buffers.
+
 ### Configuration (environment variables)
 
 | Variable | Default | Meaning |
@@ -107,6 +113,8 @@ Local AI Studio prevents this automatically:
 | `STUDIO_LLM_URL` | `http://127.0.0.1:1234/v1/models` | LM Studio models endpoint (for `studio status` and `studio model`) |
 | `STUDIO_LLM_ID` (or `LLM_MODEL_ID`) | unset: reloads whichever LLM(s) were loaded before the render | LM Studio model to reload after `studio video --unload-llm` |
 | `STUDIO_LLM_CTX` | `65536` | Fallback context length when reloading an LLM |
+| `STUDIO_LLM_PARALLEL` | `1` | `--parallel` value passed to `lms load` when switching or restoring models |
+| `COMFY_URL` | `STUDIO_COMFY_URL`, else `http://127.0.0.1:8188` | ComfyUI API address used to free ComfyUI VRAM before switching LLMs |
 | `LMSTUDIO_MODELS_DIR` | `~/.lmstudio/models` | LM Studio models folder where downloaded repos are symlinked |
 | `PI_MODELS_JSON` | `~/.pi/agent/models.json` | `pi` models configuration updated by `studio models setup` |
 | `STUDIO_ROUTING_CONFIG` | `~/.config/local-ai-studio/models.json` | Role-to-model routing file written by `studio models setup` |
