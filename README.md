@@ -228,7 +228,7 @@ workflows/                      ComfyUI API workflows (Z-Image-Turbo, Wan 2.2 I2
 desktop/                        app-menu launchers
 skills/local-ai-studio/SKILL.md agent skill for pi / hermes
 docs/guide.md                   quick guide
-pi-extensions/                  pi extensions: step-progress (checklist bar), godot-guard (Godot 4.8 guards)
+pi-extensions/                  pi extensions: step-progress (checklist bar), godot-guard (Godot 4.8 guards), lmstudio-sanitize (LM Studio Jinja fixes)
 data/godot-AGENTS.md             Godot 4.8 rules copied into new Godot projects as AGENTS.md
 install.sh                      installer
 ```
@@ -303,3 +303,21 @@ The `pi` extension in `pi-extensions/godot-guard/` (installed to `~/.pi/agent/ex
 `studio game <name>` also copies `data/godot-AGENTS.md` (installed to `~/.local/share/local-ai-studio/godot-AGENTS.md`) into new and existing Godot projects as `AGENTS.md`, which `pi` reads automatically. An existing `AGENTS.md` is never overwritten.
 
 Both extensions load the next time `pi` starts or is resumed.
+
+## LM Studio Request Sanitizer (`lmstudio-sanitize`)
+
+The `pi` extension in `pi-extensions/lmstudio-sanitize/` (installed to `~/.pi/agent/extensions/lmstudio-sanitize/` by `install.sh` when `pi` is present) permanently fixes the LM Studio error `Engine protocol predict request returned 500 ... After the optional system message, conversation roles must alternate user and assistant roles except for tool calls and results.`
+
+That error happens when the conversation `pi` sends to LM Studio is out of the order the local model's Jinja chat template expects. The most common case: you stop a turn while the model is writing a tool call, then type something like `continue with step 7`. `pi` leaves the aborted assistant turn out of the next request, so a `tool` result is followed directly by your `user` message, and Devstral's template rejects it every time (and on every retry).
+
+Right before each request to LM Studio (`before_provider_request`), the extension rewrites a copy of the outgoing `messages` so the template accepts it:
+
+- keeps at most one leading `system` message (extra leading `system`/`developer` messages are merged into it);
+- drops empty `system`/`developer` messages in the middle of the chat and turns non-empty ones into `user` messages;
+- drops empty `assistant` turns (failed or empty replies);
+- removes assistant `tool_calls` that never got a tool result, and drops tool results that have no matching call;
+- merges back-to-back `user` messages, and back-to-back plain `assistant` messages;
+- puts a short assistant `(interrupted)` message between a `tool` result and a following `user` message;
+- puts a short user `(resumed)` message first if the chat would start with an `assistant` message after the system prompt.
+
+If a request is already valid, it is sent unchanged, so LM Studio's prompt cache still works. Other providers (Anthropic, OpenAI, and so on) are never touched, nothing is printed in the `pi` screen, and session `.jsonl` files are never modified. Unit tests: `node pi-extensions/lmstudio-sanitize/tests/sanitize.test.mjs`. The extension loads the next time `pi` starts, or right away after `/reload`.

@@ -64,6 +64,13 @@ if command -v pi >/dev/null 2>&1 && [ -f "$SRC/pi-extensions/godot-guard/index.t
   echo "Installed pi extension: $HOME/.pi/agent/extensions/godot-guard/index.ts (loads on the next pi start/resume)"
 fi
 
+# Optional: pi lmstudio-sanitize extension (fixes LM Studio Jinja role-order 500s before each request)
+if command -v pi >/dev/null 2>&1 && [ -f "$SRC/pi-extensions/lmstudio-sanitize/index.ts" ]; then
+  mkdir -p "$HOME/.pi/agent/extensions/lmstudio-sanitize"
+  install -m 644 "$SRC/pi-extensions/lmstudio-sanitize/index.ts" "$HOME/.pi/agent/extensions/lmstudio-sanitize/index.ts"
+  echo "Installed pi extension: $HOME/.pi/agent/extensions/lmstudio-sanitize/index.ts (loads on the next pi start/resume)"
+fi
+
 # Godot 4.8 AGENTS.md template (studio game copies it into new Godot projects)
 if [ -f "$SRC/data/godot-AGENTS.md" ]; then
   install -m 644 "$SRC/data/godot-AGENTS.md" "$SHARE_DIR/godot-AGENTS.md"
