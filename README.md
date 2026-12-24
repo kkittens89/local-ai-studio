@@ -54,7 +54,7 @@ cd local-ai-studio
 | From repo | Installed to |
 | --- | --- |
 | `bin/studio` | `~/.local/bin/studio` |
-| `lib/studio_cli.py`, `lib/model_advisor.py`, `lib/asset_tools.py` | `~/.local/share/local-ai-studio/` |
+| `lib/studio_cli.py`, `lib/model_advisor.py`, `lib/hf_search.py`, `lib/asset_tools.py` | `~/.local/share/local-ai-studio/` |
 | `data/models_catalog.json`, `workflows/*.json` | `~/.local/share/local-ai-studio/{data,workflows}/` |
 | `desktop/*.desktop` | `~/.local/share/applications/` |
 | `docs/guide.md` | `~/Documents/Local AI Studio Guide.md` |
@@ -70,6 +70,27 @@ studio models recommend                 # Detect GPU/RAM/drives and show matched
 studio models recommend --vram-gb 24    # Preview recommendations for another GPU
 studio models recommend --json          # Machine-readable JSON output
 ```
+
+### Browse Hugging Face models for your hardware
+
+`studio models recommend` ends with pointers to the Hugging Face browser. From a terminal you can also type `h` (top models) or `s` (search) right there, and the interactive menu's **Recommend & set up models** screen offers **[h] Top Hugging Face models for my hardware** and **[s] Search Hugging Face models**.
+
+```bash
+studio models hf                          # Top GGUF models on Hugging Face, filtered for your GPU/RAM
+studio models hf --sort trending          # Sort by trending (also: downloads, likes, modified)
+studio models hf --coding --limit 8       # Prefer coding models
+studio models hf --vram-gb 8 --json       # Preview for another GPU, machine-readable
+studio models search "qwen coder"         # Keyword search (relevance order by default)
+studio models search devstral --all       # Include models too big for this PC (labeled TOO BIG)
+```
+
+The browser uses the public Hugging Face Hub API (no token needed; `HF_TOKEN` is used if set and never printed) and caches responses for 30 minutes under `~/.cache/local-ai-studio/hf/`. It keeps text-generation GGUF repos, reads each repo's file list to get real `.gguf` sizes (split shards like `-00001-of-00002.gguf` are summed; `mmproj`, MTP draft heads, LoRAs, and imatrix files are ignored), and picks the best-quality quant that fits your VRAM, or a balanced ~4-bit quant when the model only runs with RAM offload. Each result shows the chosen quant, file size, context length, downloads, likes, and a fit label:
+
+- `FITS VRAM` - file size plus about 1.5 GB or more of compute/KV overhead fits in VRAM
+- `RAM+GPU` - needs partial offload to system RAM (file up to about 2x VRAM)
+- `TOO BIG` - hidden unless you pass `--all`
+
+Sizes marked `~` are estimated from the parameter count when Hugging Face does not list complete file sizes. In a terminal, enter a result number to see details and the `lms get https://huggingface.co/<repo> --gguf` command; a download only starts after you confirm. If Hugging Face is unreachable, rate-limited, or times out, the command prints a short message and falls back to the curated catalog.
 
 Preview and run the automatic LM Studio + `pi` setup:
 

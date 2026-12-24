@@ -13,6 +13,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hf_search  # noqa: E402  (Hugging Face Hub browser, same folder)
+
 HOME = Path.home()
 SHARE_DIR = HOME / ".local/share/local-ai-studio"
 STATE_DIR = HOME / ".local/state/local-ai-studio"
@@ -521,8 +524,175 @@ def cmd_models_recommend(args: argparse.Namespace) -> None:
     rec = build_recommendation(vram_override_gb=args.vram_gb, ram_override_gb=args.ram_gb)
     if args.json:
         print(json.dumps(rec, indent=2))
-    else:
-        _print_recommendation(rec)
+        return
+    _print_recommendation(rec)
+    print()
+    print("More models from Hugging Face (filtered for this hardware):")
+    print("  studio models hf                 Top GGUF models on Hugging Face that fit this PC")
+    print('  studio models search "qwen coder"  Search Hugging Face GGUF models by keyword')
+    if (
+        sys.stdin.isatty()
+        and sys.stdout.isatty()
+        and not getattr(args, "no_prompt", False)
+        and not os.environ.get("STUDIO_NO_PROMPT")
+    ):
+        _recommend_hf_prompt(args)
+
+
+def _recommend_hf_prompt(args: argparse.Namespace) -> None:
+    while True:
+        try:
+            choice = input("\nHugging Face: [h] top models for my hardware  [s] search  [Enter] done: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if choice in ("", "q", "b", "back", "done"):
+            return
+        if choice.startswith("h"):
+            ns = _hf_namespace(args, query=None)
+            _run_hf(ns, interactive=True)
+        elif choice.startswith("s"):
+            try:
+                query = input("Search Hugging Face for: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return
+            if query:
+                _run_hf(_hf_namespace(args, query=query), interactive=True)
+        else:
+            print("Please type h, s, or press Enter.")
+
+
+def _hf_namespace(args: argparse.Namespace, query: str | None) -> argparse.Namespace:
+    return argparse.Namespace(
+        query=query,
+        limit=10,
+        sort=None,
+        vram_gb=getattr(args, "vram_gb", None),
+        ram_gb=getattr(args, "ram_gb", None),
+        all=False,
+        json=False,
+        coding=False,
+        tag=None,
+        min_vram=None,
+    )
+
+
+def _hf_hardware(args: argparse.Namespace) -> tuple[dict[str, Any], float, float]:
+    hw = detect_hardware(vram_override_gb=args.vram_gb, ram_override_gb=args.ram_gb)
+    vram = float(hw["gpu"].get("vram_gb") or 0.0)
+    ram = float(hw["ram"].get("total_gb") or 0.0)
+    return hw, vram, ram
+
+
+def _run_hf(args: argparse.Namespace, interactive: bool = False) -> None:
+    hw, vram, ram = _hf_hardware(args)
+    query = getattr(args, "query", None)
+    if isinstance(query, list):
+        query = " ".join(query).strip()
+    query = query or None
+    limit = max(1, int(args.limit or 10))
+    sort = args.sort
+    if sort and sort.lower() not in hf_search.SORT_KEYS:
+        raise SystemExit(f"Unknown --sort '{sort}'. Use: downloads, trending, likes, modified, relevance")
+    error = None
+    try:
+        data = hf_search.search_hf(
+            query=query,
+            sort=sort.lower() if sort else None,
+            limit=limit,
+            vram_gb=vram,
+            ram_gb=ram,
+            show_all=bool(args.all),
+            coding=bool(args.coding),
+            tag=args.tag,
+            min_vram=args.min_vram,
+        )
+    except hf_search.HFError as e:
+        error = str(e)
+        data = {
+            "query": query,
+            "mode": "search" if query else "top",
+            "sort": sort or ("relevance" if query else "downloads"),
+            "hardware": {"vram_gb": vram, "ram_gb": ram},
+            "hidden_too_big": 0,
+            "fallback": "local-catalog",
+            "error": error,
+            "results": hf_search.catalog_fallback(load_catalog(), vram, ram, bool(args.all), limit),
+        }
+    data["hardware"]["gpu_name"] = None if hw["gpu"].get("override") else hw["gpu"].get("name")
+    if args.vram_gb is not None:
+        data["hardware"]["gpu_name"] = None
+
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return
+    if error:
+        print(f"Hugging Face unavailable: {error}")
+        print("Showing the curated Local AI Studio catalog instead (filtered for this hardware):")
+        print()
+        hf_search.print_results(data, title="Curated catalog models (offline fallback)")
+        return
+    hf_search.print_results(data)
+    if interactive or (
+        sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("STUDIO_NO_PROMPT")
+    ):
+        _hf_pick_prompt(data)
+
+
+def _hf_pick_prompt(data: dict[str, Any]) -> None:
+    rows = data.get("results") or []
+    if not rows:
+        return
+    while True:
+        try:
+            choice = input("\nEnter a # for details + download command, or press Enter to go back: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if not choice:
+            return
+        if not choice.isdigit() or not (1 <= int(choice) <= len(rows)):
+            print(f"Please enter a number from 1 to {len(rows)}.")
+            continue
+        r = rows[int(choice) - 1]
+        print()
+        print(f"{r['repo']}")
+        print(f"  URL:        {r['url']}")
+        print(
+            f"  Best quant: {r.get('best_quant') or '?'} | size {r['size_gb']:.2f} GB"
+            f"{' (estimated)' if r.get('size_source') == 'est' else ''} | needs ~{r['est_vram_gb']:.1f} GB | {r['fit']}"
+        )
+        if r.get("file"):
+            shard = f" ({r['shards']} shards)" if (r.get("shards") or 1) > 1 else ""
+            print(f"  File:       {r['file']}{shard}")
+        if r.get("variants_available"):
+            print(f"  Quants:     {', '.join(r['variants_available'])}")
+        print(f"  Params:     {r.get('params_label', '?')} | context {hf_search.human_ctx(r.get('context_length'))}")
+        print(f"  Download:   {r['lms_command']}")
+        lms = find_lms_bin()
+        if not lms:
+            continue
+        try:
+            ans = input("  Download it now with LM Studio (lms get)? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if ans in ("y", "yes"):
+            cmd = [lms, "get", r["url"], "--gguf"]
+            print("  Running: " + " ".join(cmd))
+            try:
+                subprocess.run(cmd, check=False)
+            except OSError as e:
+                print(f"  Could not run lms: {e}")
+
+
+def cmd_models_hf(args: argparse.Namespace) -> None:
+    _run_hf(args)
+
+
+def cmd_models_search(args: argparse.Namespace) -> None:
+    _run_hf(args)
 
 
 def _verify_gguf_header(path: Path) -> bool:
@@ -1360,7 +1530,34 @@ def register_subcommands(sub: argparse._SubParsersAction) -> None:
     pr.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     pr.add_argument("--vram-gb", type=float, default=None, help="Override detected GPU VRAM (GB)")
     pr.add_argument("--ram-gb", type=float, default=None, help="Override detected system RAM (GB)")
+    pr.add_argument("--no-prompt", action="store_true", help="Do not offer the interactive Hugging Face browser")
     pr.set_defaults(func=cmd_models_recommend)
+
+    def _add_hf_options(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--limit", type=int, default=10, help="Number of models to show (default 10)")
+        p.add_argument(
+            "--sort",
+            default=None,
+            choices=["downloads", "trending", "likes", "modified", "lastModified", "relevance"],
+            help="Sort order (default: downloads for top models, relevance for search)",
+        )
+        p.add_argument("--vram-gb", type=float, default=None, help="Override detected GPU VRAM (GB)")
+        p.add_argument("--ram-gb", type=float, default=None, help="Override detected system RAM (GB)")
+        p.add_argument("--all", action="store_true", help="Also show models too big for this hardware")
+        p.add_argument("--coding", action="store_true", help="Prefer coding models")
+        p.add_argument("--tag", default=None, help="Extra Hugging Face tag filter (e.g. qwen, llama)")
+        p.add_argument("--min-vram", type=float, default=None, help="Hide models needing less than this many GB")
+        p.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+
+    phf = msub.add_parser("hf", help="Browse top Hugging Face GGUF models filtered for this hardware")
+    _add_hf_options(phf)
+    phf.set_defaults(func=cmd_models_hf, query=None)
+
+    for name in ("search", "find"):
+        psr = msub.add_parser(name, help="Search Hugging Face GGUF models by keyword, filtered for this hardware")
+        psr.add_argument("query", nargs="+", help="Search words, e.g. qwen coder")
+        _add_hf_options(psr)
+        psr.set_defaults(func=cmd_models_search)
 
     ps = msub.add_parser("setup", help="Download recommended GGUF(s) and wire into LM Studio + pi")
     ps.add_argument("--role", default="all", choices=["all", "agent", "code", "fast", "heavy"])
@@ -1375,7 +1572,12 @@ def register_subcommands(sub: argparse._SubParsersAction) -> None:
     palias.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     palias.add_argument("--vram-gb", type=float, default=None, help="Override detected GPU VRAM (GB)")
     palias.add_argument("--ram-gb", type=float, default=None, help="Override detected system RAM (GB)")
+    palias.add_argument("--no-prompt", action="store_true", help="Do not offer the interactive Hugging Face browser")
     palias.set_defaults(func=cmd_models_recommend)
+
+    phf2 = sub.add_parser("hf", help="Alias for 'studio models hf'")
+    _add_hf_options(phf2)
+    phf2.set_defaults(func=cmd_models_hf, query=None)
 
     pmod = sub.add_parser("model", help="List, inspect, switch, auto-route, or restore LM Studio models")
     pmod.add_argument("action", nargs="?", default="list", choices=["list", "current", "use", "auto", "restore"])

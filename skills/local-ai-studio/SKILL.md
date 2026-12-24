@@ -46,6 +46,8 @@ If VRAM is tight on heavy video clips, pass --unload-llm (it automatically reloa
 ### 5. Hardware-Aware Coding LLMs (LM Studio + pi)
 ```bash
 studio models recommend                               # Detect GPU/RAM/drives & suggest models
+studio models hf [--sort downloads|trending|likes]    # Top Hugging Face GGUF models filtered for this PC
+studio models search "<query>" [--limit N] [--all]    # Search Hugging Face GGUF models filtered for this PC
 studio models setup --role all --dry-run              # Preview download, symlinks, and pi models.json merge
 studio model list                                     # Show role routing, active model, and installed models
 studio model use agent                                # Switch LM Studio to the 'agent' role model

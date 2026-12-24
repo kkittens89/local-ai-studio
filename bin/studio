@@ -34,6 +34,10 @@ Usage:
   studio models setup [options]           Download recommended GGUFs & wire into LM Studio + pi
                                             Options: --role <all|agent|code|fast|heavy> --dir PATH --dry-run --yes
   studio recommend [options]              Alias for 'studio models recommend'
+  studio models hf [options]              Browse top Hugging Face GGUF models filtered for this PC
+  studio models search <query> [options]  Search Hugging Face GGUF models by keyword, filtered for this PC
+                                            Options: --limit N --sort <downloads|trending|likes|modified|relevance>
+                                                     --vram-gb N --ram-gb N --all --coding --tag TAG --json
   studio model [list|current|use|auto|restore]
                                           Inspect, switch, auto-route, or restore LM Studio models
   studio comfy [open|start|stop|logs]     Control ComfyUI (http://127.0.0.1:8188)
@@ -51,6 +55,8 @@ Usage:
 Examples:
   studio models recommend
   studio models setup --role all --dry-run
+  studio models hf --limit 8
+  studio models search "qwen coder"
   studio model use agent
   studio model auto "godot rpg combat refactor"
   studio game my-rpg --model agent --thinking off
@@ -211,6 +217,68 @@ PROJ
     *Godot*) nohup "$HOME/.local/bin/godot" --path "$dir" >/dev/null 2>&1 & echo "Launched Godot in $dir" ;;
     *) echo "Project folder: $dir" ;;
   esac
+}
+
+hf_results_json() {
+  # hf_results_json <query-or-empty> <extra-flag>
+  if [ -n "$1" ]; then
+    "$CLI" models search "$1" --limit 10 $2 --json 2>/dev/null
+  else
+    "$CLI" models hf --limit 10 $2 --json 2>/dev/null
+  fi
+}
+
+# Browse Hugging Face results and optionally download one with lms (asks before downloading).
+hf_browse_loop() {
+  local query="${1:-}" show_all="" pick idx repo url
+  while true; do
+    echo ""
+    if [ -n "$query" ]; then
+      STUDIO_NO_PROMPT=1 "$CLI" models search "$query" --limit 10 $show_all || return 0
+    else
+      STUDIO_NO_PROMPT=1 "$CLI" models hf --limit 10 $show_all || return 0
+    fi
+    local lines=()
+    mapfile -t lines < <(hf_results_json "$query" "$show_all" | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for i, r in enumerate(d.get("results") or [], 1):
+    print("%d. %s  [%s, %.2f GB, %s]" % (i, r["repo"], r.get("best_quant") or "?", r["size_gb"], r["fit"]))
+')
+    pick=$(gum choose --header "Pick a model to download, or an action:" "${lines[@]}" \
+      "Search Hugging Face" "Show/hide models too big for this PC" "Back") || return 0
+    case "$pick" in
+      Back|"") return 0 ;;
+      "Search Hugging Face")
+        query=$(gum input --header "Search Hugging Face GGUF models:" --placeholder "e.g. qwen coder, devstral, llama") || true
+        ;;
+      Show/hide*)
+        if [ -z "$show_all" ]; then show_all="--all"; else show_all=""; fi
+        ;;
+      *)
+        idx="${pick%%.*}"
+        [[ "$idx" =~ ^[0-9]+$ ]] || continue
+        repo=$(hf_results_json "$query" "$show_all" | python3 -c "import json,sys; r=(json.load(sys.stdin).get('results') or []); i=$idx-1; print(r[i]['repo'] if 0<=i<len(r) else '')")
+        url=$(hf_results_json "$query" "$show_all" | python3 -c "import json,sys; r=(json.load(sys.stdin).get('results') or []); i=$idx-1; print(r[i]['url'] if 0<=i<len(r) else '')")
+        [ -n "$repo" ] || continue
+        echo ""
+        echo "Model:    $repo"
+        echo "URL:      $url"
+        echo "Download: lms get $url --gguf"
+        if command -v lms >/dev/null 2>&1 || [ -x "$HOME/.lmstudio/bin/lms" ]; then
+          if gum confirm "Download $repo with LM Studio now?"; then
+            if command -v lms >/dev/null 2>&1; then
+              lms get "$url" --gguf || true
+            else
+              "$HOME/.lmstudio/bin/lms" get "$url" --gguf || true
+            fi
+          fi
+        fi
+        ;;
+    esac
+  done
 }
 
 interactive_menu() {
@@ -385,22 +453,35 @@ interactive_menu() {
         read -rp "Press Enter to return to menu..."
         ;;
       5.*)
-        "$CLI" models recommend || true
+        STUDIO_NO_PROMPT=1 "$CLI" models recommend || true
         echo ""
-        mact=$(gum choose --header "Model setup action:" \
-          "Preview setup plan (--dry-run)" \
-          "Download & integrate all recommended models" \
-          "Download & integrate one role (agent / code / fast)" \
-          "Back to menu") || continue
-        case "$mact" in
-          Preview*) "$CLI" models setup --role all --dry-run || true ;;
-          Download*all*) "$CLI" models setup --role all || true ;;
-          Download*one*)
-            rchoice=$(gum choose --header "Role to install:" "agent" "code" "fast" "heavy") || continue
-            "$CLI" models setup --role "$rchoice" || true
-            ;;
-        esac
-        read -rp "Press Enter to return to menu..."
+        while true; do
+          mact=$(gum choose --header "Model setup action:" \
+            "Preview setup plan (--dry-run)" \
+            "Download & integrate all recommended models" \
+            "Download & integrate one role (agent / code / fast)" \
+            "[h] Top Hugging Face models for my hardware" \
+            "[s] Search Hugging Face models" \
+            "Back to menu") || break
+          case "$mact" in
+            Preview*) "$CLI" models setup --role all --dry-run || true ;;
+            Download*all*) "$CLI" models setup --role all || true ;;
+            Download*one*)
+              rchoice=$(gum choose --header "Role to install:" "agent" "code" "fast" "heavy") || continue
+              "$CLI" models setup --role "$rchoice" || true
+              ;;
+            *Hugging\ Face\ models\ for\ my\ hardware*)
+              hf_browse_loop || true
+              ;;
+            *Search\ Hugging\ Face*)
+              hf_query=$(gum input --header "Search Hugging Face GGUF models:" --placeholder "e.g. qwen coder, devstral, llama") || continue
+              if [ -n "$hf_query" ]; then
+                hf_browse_loop "$hf_query" || true
+              fi
+              ;;
+            *) break ;;
+          esac
+        done
         ;;
       6.*)
         "$CLI" model list || true
@@ -480,7 +561,7 @@ fi
 cmd="$1"
 shift
 case "$cmd" in
-  image|asset|video|3d|comfy|status|free|stop|models|recommend|model|_helper)
+  image|asset|video|3d|comfy|status|free|stop|models|recommend|model|hf|_helper)
     exec "$CLI" "$cmd" "$@"
     ;;
   game)

@@ -21,6 +21,7 @@ install -m 755 "$SRC/bin/studio" "$BIN_DIR/studio"
 # Python helpers & model catalog
 install -m 755 "$SRC/lib/studio_cli.py" "$SHARE_DIR/studio_cli.py"
 install -m 755 "$SRC/lib/model_advisor.py" "$SHARE_DIR/model_advisor.py"
+install -m 755 "$SRC/lib/hf_search.py" "$SHARE_DIR/hf_search.py"
 install -m 755 "$SRC/lib/asset_tools.py" "$SHARE_DIR/asset_tools.py"
 install -m 755 "$SRC/lib/studio_3d.py" "$SHARE_DIR/studio_3d.py"
 install -m 755 "$SRC/lib/project_manager.py" "$SHARE_DIR/project_manager.py"

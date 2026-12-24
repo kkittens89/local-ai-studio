@@ -10,6 +10,8 @@ Everything runs locally on your GPU. ComfyUI starts automatically when needed, a
 ```bash
 studio                                                  # Interactive menu
 studio models recommend                                 # Recommend coding LLMs for your GPU & drives
+studio models hf                                        # Top Hugging Face GGUF models that fit this PC
+studio models search "qwen coder"                       # Search Hugging Face GGUF models for this PC
 studio models setup --role all --dry-run                # Preview download + LM Studio/pi integration
 studio model use agent                                  # Switch LM Studio to the 'agent' role model
 studio model restore                                    # Put back whatever LLM was loaded before
@@ -21,6 +23,8 @@ studio free                                             # Free GPU VRAM when don
 
 ## Hardware-Matched Coding Models
 Run `studio models recommend` to detect your GPU VRAM, system RAM, and storage drives, and see the best coding models for your machine (`agent`, `code`, `fast`, and `heavy` roles).
+
+To explore beyond the curated list, run `studio models hf` for the most-downloaded Hugging Face GGUF models that fit your hardware, or `studio models search <words>` to search by keyword. Results show the best quant for your GPU, its size, and a fit label (`FITS VRAM`, `RAM+GPU`, or `TOO BIG` with `--all`). Add `--sort trending`, `--limit N`, `--coding`, `--vram-gb N`, or `--json` as needed. The same browser is available from the menu under **Recommend & set up models** (`[h]` / `[s]`). Picking a model shows its `lms get` command and asks before downloading.
 
 Run `studio models setup --role all` when you are ready to download them onto a secondary storage drive, symlink them into LM Studio, and wire them into `~/.pi/agent/models.json` with VRAM-safe `contextWindow`/`maxTokens` values (preventing reasoning models from truncating mid-thought). It also enables Flash Attention + `q8_0` KV cache defaults in LM Studio for models that support longer context that way, and tunes `pi`'s auto-compaction in `~/.pi/agent/settings.json` (`compaction.keepRecentTokens: 4000`, `reserveTokens: 8192`), so `pi` compacts instead of failing with context errors. Use `--dry-run` to preview every file it would change.
 
