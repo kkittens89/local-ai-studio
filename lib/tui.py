@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+"""Scrollable terminal pages and keyboard navigation for Local AI Studio (stdlib only).
+
+Used by the interactive menu (bin/studio), the Hugging Face browser, and result
+screens. When stdin/stdout are not a terminal, every helper falls back to plain
+printing or line input and never emits escape sequences.
+
+Keys (consistent on every page):
+  up/k, down/j        scroll one line          PgUp/u/Ctrl-U   page up
+  PgDn/d/Ctrl-D/Space page down               Home/g, End/G   top / bottom
+  b/Esc/Left          back                    ?               shortcuts help
+  q                   quit                    Enter           select / continue
+"""
+from __future__ import annotations
+
+import os
+import re
+import select
+import shutil
+import signal
+import sys
+from typing import Any, Callable
+
+try:
+    import termios
+    import tty
+except ImportError:  # pragma: no cover - non-POSIX
+    termios = None  # type: ignore
+    tty = None  # type: ignore
+
+ESC_TIMEOUT = 0.06
+
+HELP_LINES = [
+    "Keyboard shortcuts",
+    "",
+    "  Up / k              scroll up one line",
+    "  Down / j            scroll down one line",
+    "  PgUp / u / Ctrl-U   page up",
+    "  PgDn / d / Ctrl-D   page down (Space also pages down)",
+    "  Home / g            jump to top",
+    "  End / G             jump to bottom",
+    "  b / Esc / Left      back to the previous screen",
+    "  ?                   show this help",
+    "  q                   quit",
+    "  Enter               select / continue",
+    "",
+    "Page shortcuts (when shown in the footer):",
+    "  /   search            h   top Hugging Face models",
+    "  s   search Hugging Face models",
+    "  a   show/hide models too big for this PC",
+    "  i   show only models you already have",
+    "  r   refresh / resume  w   wire model into agents",
+    "  1-9 pick a numbered item",
+    "",
+    "Press any key to close this help.",
+]
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+_TTY_FD: int | None = None
+_TTY_FILE: Any = None
+
+
+def _open_tty() -> bool:
+    """Open the controlling terminal for keyboard input and drawing."""
+    global _TTY_FD, _TTY_FILE
+    if _TTY_FD is not None:
+        return True
+    if termios is None or os.environ.get("STUDIO_NO_TUI"):
+        return False
+    try:
+        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+    except OSError:
+        return False
+    if not os.isatty(fd):
+        os.close(fd)
+        return False
+    _TTY_FD = fd
+    _TTY_FILE = os.fdopen(os.dup(fd), "w", buffering=1, encoding="utf-8", errors="replace")
+    return True
+
+
+def is_tty() -> bool:
+    if _open_tty():
+        try:
+            return sys.stdout.isatty() or bool(os.environ.get("STUDIO_TUI_FORCE")) or True
+        except Exception:
+            return True
+    return False
+
+
+def _out() -> Any:
+    return _TTY_FILE if _TTY_FILE is not None else sys.stdout
+
+
+def interactive_enabled() -> bool:
+    return is_tty() and not os.environ.get("STUDIO_NO_TUI")
+
+
+def term_size() -> tuple[int, int]:
+    size = shutil.get_terminal_size((100, 30))
+    if _TTY_FD is not None:
+        try:
+            size = os.get_terminal_size(_TTY_FD)
+        except OSError:
+            pass
+    return max(20, size.columns), max(6, size.lines)
+
+
+def visible_len(s: str) -> int:
+    return len(_ANSI_RE.sub("", s))
+
+
+def clip(s: str, width: int) -> str:
+    if visible_len(s) <= width:
+        return s
+    plain = _ANSI_RE.sub("", s)
+    return plain[: max(0, width - 1)] + "…"
+
+
+# ------------------------------------------------------------------- key input
+class RawTerminal:
+    """Context manager putting stdin in cbreak mode and restoring it afterwards."""
+
+    def __init__(self) -> None:
+        self.fd = _TTY_FD if _TTY_FD is not None else sys.stdin.fileno()
+        self.saved: Any = None
+
+    def __enter__(self) -> "RawTerminal":
+        if termios is not None:
+            self.saved = termios.tcgetattr(self.fd)
+            tty.setcbreak(self.fd)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.restore()
+
+    def restore(self) -> None:
+        if self.saved is not None and termios is not None:
+            try:
+                termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
+            except Exception:
+                pass
+
+
+def _read_byte(fd: int, timeout: float | None) -> bytes | None:
+    r, _, _ = select.select([fd], [], [], timeout)
+    if not r:
+        return None
+    try:
+        b = os.read(fd, 1)
+    except OSError:
+        return b""
+    return b
+
+
+def parse_escape(seq: bytes) -> str:
+    """Map the bytes after ESC to a key name."""
+    if not seq:
+        return "esc"
+    table = {
+        b"[A": "up", b"OA": "up",
+        b"[B": "down", b"OB": "down",
+        b"[C": "right", b"OC": "right",
+        b"[D": "left", b"OD": "left",
+        b"[H": "home", b"OH": "home", b"[1~": "home", b"[7~": "home",
+        b"[F": "end", b"OF": "end", b"[4~": "end", b"[8~": "end",
+        b"[5~": "pgup", b"[6~": "pgdn",
+    }
+    return table.get(seq, "unknown")
+
+
+def read_key(fd: int | None = None) -> str:
+    """Read one key press from a cbreak terminal and return a normalized name."""
+    if fd is None:
+        fd = _TTY_FD if _TTY_FD is not None else sys.stdin.fileno()
+    b = _read_byte(fd, None)
+    if b is None or b == b"":
+        return "eof"
+    if b == b"\x1b":
+        seq = b""
+        while True:
+            nb = _read_byte(fd, ESC_TIMEOUT)
+            if nb is None or nb == b"":
+                break
+            seq += nb
+            if len(seq) == 1 and seq not in (b"[", b"O"):
+                break
+            if len(seq) > 1 and (seq[-1:].isalpha() or seq[-1:] == b"~"):
+                break
+            if len(seq) > 8:
+                break
+        return parse_escape(seq)
+    simple = {
+        b"\r": "enter", b"\n": "enter", b" ": "space", b"\x7f": "backspace", b"\x08": "backspace",
+        b"\x15": "ctrl-u", b"\x04": "ctrl-d", b"\x03": "ctrl-c", b"\t": "tab",
+    }
+    if b in simple:
+        return simple[b]
+    try:
+        ch = b.decode("utf-8")
+        # multi-byte UTF-8
+        need = 0
+        if b[0] >= 0xF0:
+            need = 3
+        elif b[0] >= 0xE0:
+            need = 2
+        elif b[0] >= 0xC0:
+            need = 1
+        for _ in range(need):
+            nb = _read_byte(fd, 0.2)
+            if nb:
+                ch_bytes = ch.encode("utf-8") + nb
+                ch = ch_bytes.decode("utf-8", errors="replace")
+        return ch
+    except UnicodeDecodeError:
+        return "unknown"
+
+
+# ---------------------------------------------------------------- scroll math
+def clamp_offset(offset: int, total: int, view: int) -> int:
+    return max(0, min(offset, max(0, total - view)))
+
+
+def scroll_key(key: str, offset: int, total: int, view: int) -> int | None:
+    """Return the new offset for a scroll key, or None if key is not scrolling."""
+    page = max(1, view - 1)
+    half = max(1, view // 2)
+    if key in ("up", "k"):
+        offset -= 1
+    elif key in ("down", "j"):
+        offset += 1
+    elif key in ("pgup", "u", "ctrl-u"):
+        offset -= page if key != "ctrl-u" else half
+    elif key in ("pgdn", "d", "ctrl-d", "space"):
+        offset += page if key != "ctrl-d" else half
+    elif key in ("home", "g"):
+        offset = 0
+    elif key in ("end", "G"):
+        offset = total
+    else:
+        return None
+    return clamp_offset(offset, total, view)
+
+
+# ------------------------------------------------------------------- drawing
+class Screen:
+    """Alternate-screen drawing with resize tracking."""
+
+    def __init__(self) -> None:
+        self.resized = False
+        self.old_handler: Any = None
+
+    def __enter__(self) -> "Screen":
+        _out().write("\x1b[?1049h\x1b[?25l")
+        _out().flush()
+        try:
+            self.old_handler = signal.signal(signal.SIGWINCH, self._on_resize)
+        except (ValueError, AttributeError):
+            self.old_handler = None
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        if self.old_handler is not None:
+            try:
+                signal.signal(signal.SIGWINCH, self.old_handler)
+            except (ValueError, AttributeError):
+                pass
+        _out().write("\x1b[0m\x1b[?25h\x1b[?1049l")
+        _out().flush()
+
+    def _on_resize(self, *_a: Any) -> None:
+        self.resized = True
+
+    def draw(self, lines: list[str], cols: int) -> None:
+        out = ["\x1b[H"]
+        for ln in lines:
+            out.append(clip(ln, cols) + "\x1b[K\r\n")
+        out.append("\x1b[J")
+        _out().write("".join(out))
+        _out().flush()
+
+
+def _status(offset: int, total: int, view: int) -> str:
+    if total <= 0:
+        return "0 / 0"
+    start = offset + 1
+    end = min(total, offset + view)
+    more = "" if end >= total else " v"
+    return f"{start}-{end} / {total}{more}"
+
+
+def _footer(offset: int, total: int, view: int, hints: str) -> str:
+    return f" {_status(offset, total, view)}  {hints}"
+
+
+DEFAULT_HINTS = "[j/k ↑/↓] scroll  [u/d] page  [g/G] top/end  [b/Esc] back  [?] help  [q] quit"
+
+
+def _help_view(term: RawTerminal, screen: Screen) -> None:
+    offset = 0
+    while True:
+        cols, rows = term_size()
+        view = rows - 2
+        offset = clamp_offset(offset, len(HELP_LINES), view)
+        lines = [" " + HELP_LINES[0], ""]
+        body = HELP_LINES[offset: offset + view]
+        lines = ["\x1b[1m" + HELP_LINES[0] + "\x1b[0m"]
+        lines += body[1:] if offset == 0 else body
+        while len(lines) < rows - 1:
+            lines.append("")
+        lines.append(_footer(offset, len(HELP_LINES), view, "[any key] close help"))
+        screen.draw(lines[:rows], cols)
+        key = read_key()
+        if key == "ctrl-c":
+            raise KeyboardInterrupt
+        new = scroll_key(key, offset, len(HELP_LINES), view)
+        if new is not None and key not in ("space",):
+            offset = new
+            continue
+        return
+
+
+def _render(screen: Screen, title: str, body: list[str], offset: int, footer: str, extra: list[str] | None = None) -> tuple[int, int]:
+    cols, rows = term_size()
+    extra = extra or []
+    view = max(1, rows - 2 - len(extra))
+    offset = clamp_offset(offset, len(body), view)
+    lines = ["\x1b[1m " + title + "\x1b[0m"]
+    chunk = body[offset: offset + view]
+    lines += [" " + c if not c.startswith("\x1b") else c for c in chunk]
+    while len(lines) < rows - 1 - len(extra):
+        lines.append("")
+    lines += extra
+    lines.append("\x1b[7m" + clip(footer, cols).ljust(cols) + "\x1b[0m")
+    screen.draw(lines[:rows], cols)
+    return offset, view
+
+
+def page(
+    lines: list[str] | str,
+    title: str = "Local AI Studio",
+    hints: str = DEFAULT_HINTS,
+    keys: dict[str, str] | None = None,
+    start_at_end: bool = False,
+) -> str:
+    """Show text in a scrollable page. Returns 'back', 'quit', 'eof', or a custom action.
+
+    keys maps extra shortcut characters to action names that are returned.
+    Non-TTY: prints the text plainly and returns 'back'.
+    """
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    body = [ln.rstrip("\n") for ln in lines]
+    if not interactive_enabled():
+        for ln in body:
+            print(ln)
+        return "back"
+    keys = keys or {}
+    offset = 10**9 if start_at_end else 0
+    try:
+        with RawTerminal() as term, Screen() as screen:
+            while True:
+                cols, rows = term_size()
+                view = max(1, rows - 2)
+                offset = clamp_offset(offset, len(body), view)
+                offset, view = _render(screen, title, body, offset, _footer(offset, len(body), view, hints))
+                key = read_key()
+                if key == "ctrl-c":
+                    return "quit"
+                if key == "?":
+                    _help_view(term, screen)
+                    continue
+                new = scroll_key(key, offset, len(body), view)
+                if new is not None:
+                    offset = new
+                    continue
+                if key in ("b", "esc", "left", "backspace"):
+                    return "back"
+                if key in ("q", "eof"):
+                    return "quit" if key == "q" else "back"
+                if key == "enter":
+                    return "back"
+                if key in keys:
+                    return keys[key]
+    except KeyboardInterrupt:
+        return "quit"
+
+
+def prompt_page(
+    lines: list[str] | str,
+    prompt: str = "Choice: ",
+    title: str = "Local AI Studio",
+    hints: str = "[↑/↓ j/k] scroll  [u/d] page  [g/G] top/end  [?] help  type a choice + Enter  [q] quit",
+) -> str | None:
+    """Scrollable page with a typed input line. Returns the typed text, or None on EOF.
+
+    Letters are typed into the input, so scrolling uses arrows / PgUp / PgDn /
+    Ctrl-U / Ctrl-D; j/k/g/G/b/q/? act as shortcuts only while the input is empty.
+    """
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    body = [ln.rstrip("\n") for ln in lines]
+    if not interactive_enabled():
+        for ln in body:
+            print(ln)
+        try:
+            return input(prompt)
+        except EOFError:
+            return None
+    buf = ""
+    offset = 0
+    try:
+        with RawTerminal() as term, Screen() as screen:
+            while True:
+                cols, rows = term_size()
+                view = max(1, rows - 3)
+                offset = clamp_offset(offset, len(body), view)
+                input_line = "\x1b[1m" + prompt + "\x1b[0m" + buf + "\x1b[7m \x1b[0m"
+                offset, view = _render(screen, title, body, offset, _footer(offset, len(body), view, hints), [input_line])
+                key = read_key()
+                if key == "ctrl-c":
+                    return None
+                if key == "eof":
+                    return None
+                if key == "enter":
+                    return buf
+                if key == "backspace":
+                    buf = buf[:-1]
+                    continue
+                if key == "?":
+                    _help_view(term, screen)
+                    continue
+                if not buf and key in ("q",):
+                    return "q"
+                if not buf and key in ("b",):
+                    return "b"
+                if key == "esc":
+                    if buf:
+                        buf = ""
+                    continue
+                nav = key
+                if buf and key in ("k", "j", "u", "d", "g", "G", "space"):
+                    nav = ""
+                if buf and key == "ctrl-u":
+                    buf = ""
+                    continue
+                new = scroll_key(nav, offset, len(body), view) if nav else None
+                if new is not None and not (buf and key == "space"):
+                    offset = new
+                    continue
+                if len(key) == 1 and key.isprintable():
+                    buf += key
+    except KeyboardInterrupt:
+        return None
+
+
+def choose(
+    items: list[str],
+    title: str = "Select",
+    header: list[str] | None = None,
+    hints: str = "[↑/↓ j/k] move  [Enter] select  [b/Esc] back  [?] help  [q] quit",
+    keys: dict[str, str] | None = None,
+    start: int = 0,
+) -> tuple[str, int]:
+    """Scrollable single-choice list. Returns (action, index).
+
+    action is 'select', 'back', 'quit', or a custom action from keys.
+    Non-TTY: prints items and reads a number.
+    """
+    keys = keys or {}
+    header = header or []
+    if not interactive_enabled():
+        for ln in header:
+            print(ln)
+        for i, it in enumerate(items, 1):
+            print(f"{i:>2}. {it}")
+        try:
+            ans = input("Number (Enter = back): ").strip()
+        except EOFError:
+            return "back", -1
+        if ans.isdigit() and 1 <= int(ans) <= len(items):
+            return "select", int(ans) - 1
+        return "back", -1
+    cur = max(0, min(start, len(items) - 1)) if items else 0
+    offset = 0
+    typed = ""
+    try:
+        with RawTerminal() as term, Screen() as screen:
+            while True:
+                cols, rows = term_size()
+                view = max(1, rows - 2 - len(header))
+                if cur < offset:
+                    offset = cur
+                elif cur >= offset + view:
+                    offset = cur - view + 1
+                offset = clamp_offset(offset, len(items), view)
+                lines = ["\x1b[1m " + title + "\x1b[0m"]
+                lines += [" " + h for h in header]
+                for i in range(offset, min(len(items), offset + view)):
+                    text = f"{i + 1:>2}. {items[i]}" if len(items) < 100 else f"{i + 1:>3}. {items[i]}"
+                    if i == cur:
+                        lines.append("\x1b[7m" + clip("> " + text, cols).ljust(cols) + "\x1b[0m")
+                    else:
+                        lines.append("  " + text)
+                while len(lines) < rows - 1:
+                    lines.append("")
+                foot = _footer(offset, len(items), view, hints) + (f"  [{typed}]" if typed else "")
+                lines.append("\x1b[7m" + clip(foot, cols).ljust(cols) + "\x1b[0m")
+                screen.draw(lines[:rows], cols)
+                key = read_key()
+                if key == "ctrl-c":
+                    return "quit", cur
+                if key == "?":
+                    _help_view(term, screen)
+                    continue
+                if key in ("up", "k"):
+                    cur = max(0, cur - 1)
+                elif key in ("down", "j"):
+                    cur = min(max(0, len(items) - 1), cur + 1)
+                elif key in ("pgup", "u", "ctrl-u"):
+                    cur = max(0, cur - max(1, view - 1))
+                elif key in ("pgdn", "d", "ctrl-d", "space"):
+                    cur = min(max(0, len(items) - 1), cur + max(1, view - 1))
+                elif key in ("home", "g"):
+                    cur = 0
+                elif key in ("end", "G"):
+                    cur = max(0, len(items) - 1)
+                elif key == "enter":
+                    if typed:
+                        n = int(typed)
+                        typed = ""
+                        if 1 <= n <= len(items):
+                            return "select", n - 1
+                        continue
+                    if items:
+                        return "select", cur
+                elif key.isdigit() and len(key) == 1:
+                    cand = typed + key
+                    if len(items) >= 10 and int(cand) * 10 <= len(items) and len(cand) < len(str(len(items))):
+                        typed = cand
+                    elif 1 <= int(cand) <= len(items):
+                        return "select", int(cand) - 1
+                    elif 1 <= int(key) <= len(items):
+                        return "select", int(key) - 1
+                    else:
+                        typed = ""
+                elif key == "backspace":
+                    typed = typed[:-1]
+                elif key in ("b", "esc", "left", "eof"):
+                    return "back", cur
+                elif key == "q":
+                    return "quit", cur
+                elif key in keys:
+                    return keys[key], cur
+    except KeyboardInterrupt:
+        return "quit", cur
+
+
+def confirm(question: str, default: bool = False) -> bool:
+    """Yes/no question that works in raw or cooked mode."""
+    suffix = " [Y/n] " if default else " [y/N] "
+    if not interactive_enabled():
+        try:
+            ans = input(question + suffix).strip().lower()
+        except EOFError:
+            return False
+        if not ans:
+            return default
+        return ans in ("y", "yes")
+    _out().write(question + suffix)
+    _out().flush()
+    try:
+        with RawTerminal():
+            key = read_key()
+    except KeyboardInterrupt:
+        key = "n"
+    _out().write("\r\n")
+    _out().flush()
+    if key in ("y", "Y"):
+        return True
+    if key == "enter":
+        return default
+    return False
+
+
+def ask(prompt: str) -> str | None:
+    try:
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="tui.py", description="Scrollable pages for Local AI Studio")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("page", help="Show stdin in a scrollable page")
+    p.add_argument("--title", default="Local AI Studio")
+    p.add_argument("--end", action="store_true", help="Start at the bottom")
+    pp = sub.add_parser("prompt", help="Show stdin in a scrollable page and read a typed choice")
+    pp.add_argument("--title", default="Local AI Studio")
+    pp.add_argument("--prompt", default="Choice: ")
+    a = ap.parse_args(argv)
+    text = sys.stdin.read()
+    if a.cmd == "page":
+        action = page(text, title=a.title, start_at_end=a.end)
+        return 0 if action != "quit" else 3
+    ans = prompt_page(text, prompt=a.prompt, title=a.title)
+    if ans is None:
+        return 1
+    print(ans)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

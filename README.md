@@ -92,6 +92,36 @@ The browser uses the public Hugging Face Hub API (no token needed; `HF_TOKEN` is
 
 Sizes marked `~` are estimated from the parameter count when Hugging Face does not list complete file sizes. In a terminal, enter a result number to see details and the `lms get https://huggingface.co/<repo> --gguf` command; a download only starts after you confirm. If Hugging Face is unreachable, rate-limited, or times out, the command prints a short message and falls back to the curated catalog.
 
+**Already downloaded models are labeled.** Results are compared (read-only) with the models LM Studio knows about (`lms ls --json`, `lms ps --json`) and the GGUF files in your LM Studio model folders. A **Yours** column shows `INSTALLED` when that quant is already on disk, `LOADED` when it is in memory right now, and `HAVE <quant>` when you have the same model in a different quant. The same labels appear in `studio models recommend`, and `--json` output adds `installed`, `loaded`, `installed_status`, `installed_quants`, and `installed_match`. Opening a model you already have warns you and offers **[u] load it in LM Studio** or **[w] wire into agents** instead of a download; downloading again is only possible with the explicit **[x] download anyway** option, which still asks for confirmation.
+
+### Scrolling and keyboard shortcuts
+
+Every interactive screen (main menu with the projects panel, projects list, recommendations, Hugging Face browser, model details, agent wiring, 3D menus, status, and the guide) is scrollable and works in short terminal windows:
+
+| Keys | Action |
+| --- | --- |
+| `Up` / `k` | scroll up (in the main menu, letters are typed, so use the arrow keys) |
+| `Down` / `j` | scroll down |
+| `PgUp` / `u` / `Ctrl-U` | page up |
+| `PgDn` / `d` / `Ctrl-D` / `Space` | page down |
+| `Home` / `g` / `End` / `G` | jump to top / bottom |
+| `b` / `Esc` / `Left` | back |
+| `?` | shortcut help |
+| `q` | quit |
+
+In the Hugging Face browser: `Enter` opens details, `/` or `s` searches, `h` shows top models, `a` toggles models that are too big, `i` shows only models you already have, and `r` refreshes. The main menu keeps its typed shortcuts (`1`-`12`, `3d`, `R`, `r1`, `o1`, `p`, `q`). When output is piped or not a terminal, pages print plainly with no escape codes. Set `STUDIO_NO_TUI=1` to turn the scrollable screens off.
+
+### Wire a model into Hermes, pi, and other agents
+
+```bash
+studio agents list                                   # Detected agents, config file, current model, auto-wire or snippet
+studio agents list --json
+studio agents use qwen3-14b --agent hermes,pi --dry-run   # Preview changes, write nothing
+studio agents use qwen3-14b --agent hermes --ctx 32768   # Preview, then ask before writing
+```
+
+`studio agents list` looks for Hermes, pi, OpenCode, Aider, Continue, Goose, and Claude Code by their command or config folder, and always offers a generic OpenAI-compatible snippet. Hermes (`~/.hermes/config.yaml`, `model.default` / `model.provider` / `model.base_url`) and pi (`~/.pi/agent/models.json`) can be wired automatically. Only the model keys are changed: comments, other settings, and secrets such as bot tokens are kept and never printed. Before writing, the command shows the exact diff, makes a timestamped backup (`<file>.bak-YYYYMMDD-HHMMSS`), and asks for confirmation unless you pass `--yes`; `--dry-run` never writes. Other agents get a ready-to-paste snippet (for example `OPENAI_BASE_URL=http://127.0.0.1:1234/v1` and `OPENAI_MODEL=<id>`) instead of an automatic edit. In the model detail screen, **[w] wire into agents** lets you pick one agent or all auto-wire agents and shows the same preview.
+
 Preview and run the automatic LM Studio + `pi` setup:
 
 ```bash

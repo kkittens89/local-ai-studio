@@ -619,6 +619,10 @@ def _short(text: str, width: int) -> str:
     return text if len(text) <= width else text[: max(1, width - 1)] + "…"
 
 
+def own_label(r: dict[str, Any]) -> str:
+    return str(r.get("installed_status") or "")
+
+
 def print_results(data: dict[str, Any], title: str | None = None, numbered: bool = True) -> None:
     width = term_width()
     hw = data.get("hardware", {})
@@ -642,14 +646,23 @@ def print_results(data: dict[str, Any], title: str | None = None, numbered: bool
             print(f"{data['hidden_too_big']} larger model(s) hidden; add --all to show them.")
         return
     print()
-    wide = width >= 104
-    repo_w = max(18, width - (74 if wide else 42))
+    wide = width >= 118
+    any_owned = any(r.get("installed_status") for r in rows)
+    own_w = max(16, max((len(str(r.get("installed_status") or "")) for r in rows), default=0)) if any_owned else 0
+    repo_w = max(18, width - (74 if wide else 42) - (own_w + 1 if any_owned else 0))
+    own_head = f" {'Yours':<{own_w}}" if any_owned else ""
     if wide:
-        head = f"{'#':>2}  {'Model (Hugging Face repo)':<{repo_w}} {'Params':>6} {'Quant':<10} {'Size':>8} {'Ctx':>5} {'Fit':<9} {'Downloads':>9} {'Likes':>6}"
+        head = f"{'#':>2}  {'Model (Hugging Face repo)':<{repo_w}} {'Params':>6} {'Quant':<10} {'Size':>8} {'Ctx':>5} {'Fit':<9}{own_head} {'Downloads':>9} {'Likes':>6}"
     else:
-        head = f"{'#':>2}  {'Model (Hugging Face repo)':<{repo_w}} {'Quant':<10} {'Size':>8} {'Fit':<9}"
+        head = f"{'#':>2}  {'Model (Hugging Face repo)':<{repo_w}} {'Quant':<10} {'Size':>8} {'Fit':<9}{own_head}"
     print(head)
     print("-" * min(width, len(head)))
+
+    def own_cell(row: dict[str, Any]) -> str:
+        if not any_owned:
+            return ""
+        return " " + f"{_short(own_label(row), own_w):<{own_w}}"
+
     for i, r in enumerate(rows, 1):
         size = f"{r['size_gb']:.2f}GB" + ("~" if r.get("size_source") == "est" else "")
         num = f"{i:>2}" if numbered else "  "
@@ -657,16 +670,18 @@ def print_results(data: dict[str, Any], title: str | None = None, numbered: bool
             print(
                 f"{num}  {_short(r['repo'], repo_w):<{repo_w}} {r.get('params_label', '?'):>6} "
                 f"{_short(str(r.get('best_quant') or '?'), 10):<10} {size:>8} {human_ctx(r.get('context_length')):>5} "
-                f"{r['fit']:<9} {human_count(r.get('downloads')):>9} {human_count(r.get('likes')):>6}"
+                f"{r['fit']:<9}{own_cell(r)} {human_count(r.get('downloads')):>9} {human_count(r.get('likes')):>6}"
             )
         else:
             print(
                 f"{num}  {_short(r['repo'], repo_w):<{repo_w}} {_short(str(r.get('best_quant') or '?'), 10):<10} "
-                f"{size:>8} {r['fit']:<9}"
+                f"{size:>8} {r['fit']:<9}{own_cell(r)}"
             )
             extra = f"    params {r.get('params_label', '?')} | ctx {human_ctx(r.get('context_length'))} | downloads {human_count(r.get('downloads'))} | likes {human_count(r.get('likes'))}"
             print(extra)
     print()
+    if any_owned:
+        print("Yours: INSTALLED = this quant is already on disk | LOADED = in memory now | HAVE <quant> = you have a different quant")
     legend = [
         "Fit: FITS VRAM = runs fully on the GPU | RAM+GPU = partial offload to system RAM | TOO BIG = won't fit",
         "Quant = best-quality quantization that fits your hardware; Size~ = estimated from parameter count",

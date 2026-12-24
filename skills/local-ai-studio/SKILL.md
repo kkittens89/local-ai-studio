@@ -20,6 +20,7 @@ Use `studio` whenever the user wants generated art, sprites, pixel art, textures
 ```bash
 studio image "cozy medieval tavern interior, warm candlelight" --size 1280x720 --out ./assets/bg_tavern.png --quiet
 ```
+
 Sizes: 1024x1024, 1280x720, 720x1280 (any WxH multiple of 16). --quiet prints only the saved path; --json prints metadata JSON.
 
 ### 2. Generate Game Assets (Sprites, Pixel Art, Icons, Tiles)
@@ -48,12 +49,19 @@ If VRAM is tight on heavy video clips, pass --unload-llm (it automatically reloa
 studio models recommend                               # Detect GPU/RAM/drives & suggest models
 studio models hf [--sort downloads|trending|likes]    # Top Hugging Face GGUF models filtered for this PC
 studio models search "<query>" [--limit N] [--all]    # Search Hugging Face GGUF models filtered for this PC
+studio agents list [--json]                           # Detected coding agents (Hermes, pi, ...) and their model
+studio agents use <model> --agent hermes,pi [--dry-run] # Wire a model into agents (preview, backup, confirm)
+
 studio models setup --role all --dry-run              # Preview download, symlinks, and pi models.json merge
 studio model list                                     # Show role routing, active model, and installed models
 studio model use agent                                # Switch LM Studio to the 'agent' role model
 studio model auto "godot rpg combat refactor"         # Auto-select role and switch
 studio model restore                                  # Restore previously loaded model
 ```
+
+Models you already have are labeled `INSTALLED`, `LOADED`, or `HAVE <quant>` (a different quant on disk), so you do not download them twice. Every interactive screen scrolls: arrows or `j`/`k` scroll, `PgUp`/`PgDn` page, `g`/`G` jump to top/end, `b`/`Esc` goes back, `?` shows help, and `q` quits. In the Hugging Face browser, `/` searches, `a` shows too-big models, and `i` shows only models you have.
+
+To use a downloaded model in your agents: `studio agents list` shows detected agents (Hermes, pi, OpenCode, Claude Code, ...), and `studio agents use <model> --agent hermes,pi --dry-run` previews the change. Without `--dry-run` it shows the diff, backs up each config file with a timestamp, and asks before writing; only the model settings change and secrets are never printed. Agents that are not edited automatically get a ready-to-paste snippet. The model detail screen offers the same with **[w] wire into agents**.
 `studio models setup` configures catalog `maxTokens` (`8192` for 16 GB tier models, `16384` elsewhere) and VRAM-safe `contextWindow` in `~/.pi/agent/models.json`, writes LM Studio per-model defaults enabling Flash Attention + `q8_0` KV cache for models that declare them, and sets `pi` auto-compaction in `~/.pi/agent/settings.json` (`enabled: true`, `reserveTokens: 8192`, `keepRecentTokens: 4000`, scaled down for windows under 32K, with per-model `compaction.modelOverrides` when windows differ), and `studio game` defaults `pi` to `--thinking low` (reasoning models) or `--thinking off` (non-reasoning models).
 `studio model use/auto/restore` load with `lms load --gpu max --parallel 1` (override with `STUDIO_LLM_PARALLEL`) and first free VRAM from a running ComfyUI via `POST /free` (skipped silently if ComfyUI is not running). If the requested model is already loaded at a different context length, it is reloaded at the configured context. On 16 GB GPUs with Flash Attention + `q8_0` KV cache, Devstral Small 2 24B (Q3_K_M) uses 32K context, Qwen3 14B (Q4_K_M) 48K, and gpt-oss 20B (MXFP4) 64K.
 

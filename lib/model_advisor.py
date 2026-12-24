@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import io
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +16,9 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hf_search  # noqa: E402  (Hugging Face Hub browser, same folder)
+import installed_models  # noqa: E402
+import tui  # noqa: E402
+import agent_sync  # noqa: E402
 
 HOME = Path.home()
 SHARE_DIR = HOME / ".local/share/local-ai-studio"
@@ -423,6 +427,18 @@ def is_model_installed(model: dict[str, Any], installed: dict[str, Any]) -> bool
     return False
 
 
+_LOCAL_CACHE: dict[str, Any] = {}
+
+
+def _local_models_cached(hw: dict[str, Any] | None = None, refresh: bool = False) -> dict[str, Any]:
+    if refresh or "data" not in _LOCAL_CACHE:
+        extra = []
+        if hw and hw.get("suggested_storage_dir"):
+            extra.append(hw["suggested_storage_dir"])
+        _LOCAL_CACHE["data"] = installed_models.scan_local_models(extra)
+    return _LOCAL_CACHE["data"]
+
+
 def build_recommendation(
     vram_override_gb: float | None = None,
     ram_override_gb: float | None = None,
@@ -443,6 +459,13 @@ def build_recommendation(
         m["role"] = role
         m["role_description"] = catalog["roles"].get(role, "")
         m["installed"] = is_model_installed(m, installed)
+        try:
+            info = installed_models.match_model(_local_models_cached(hw), m.get("repo"), m.get("quant"), m.get("filename"), m.get("id"))
+            m.update({k: info[k] for k in ("loaded", "installed_status", "installed_quants", "installed_match")})
+            if info["installed"]:
+                m["installed"] = True
+        except Exception:
+            pass
         if m["installed"] and m["filename"] in installed["gguf_paths"]:
             m["installed_path"] = installed["gguf_paths"][m["filename"]]
         role_recs[role] = m
@@ -502,6 +525,8 @@ def _print_recommendation(rec: dict[str, Any]) -> None:
     print("Recommended Coding LLMs:")
     for role, m in rec["recommendations"].items():
         status = "INSTALLED" if m["installed"] else f"download {m['size_gb']:.2f} GB"
+        if m.get("installed_status"):
+            status = m["installed_status"] + ("" if m["installed"] else f" - download {m['size_gb']:.2f} GB")
         think = f"thinking={m['default_thinking']}"
         print(f"  [{role:<5}] {m['name']}  ({status})")
         print(
@@ -539,6 +564,10 @@ def cmd_models_recommend(args: argparse.Namespace) -> None:
         _recommend_hf_prompt(args)
 
 
+def _tui_ok() -> bool:
+    return tui.interactive_enabled() and not os.environ.get("STUDIO_NO_PROMPT")
+
+
 def _recommend_hf_prompt(args: argparse.Namespace) -> None:
     while True:
         try:
@@ -549,16 +578,11 @@ def _recommend_hf_prompt(args: argparse.Namespace) -> None:
         if choice in ("", "q", "b", "back", "done"):
             return
         if choice.startswith("h"):
-            ns = _hf_namespace(args, query=None)
-            _run_hf(ns, interactive=True)
+            _hf_browser(None, args)
         elif choice.startswith("s"):
-            try:
-                query = input("Search Hugging Face for: ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print()
-                return
-            if query:
-                _run_hf(_hf_namespace(args, query=query), interactive=True)
+            query = tui.ask("Search Hugging Face for: ")
+            if query and query.strip():
+                _hf_browser(query.strip(), args)
         else:
             print("Please type h, s, or press Enter.")
 
@@ -585,16 +609,9 @@ def _hf_hardware(args: argparse.Namespace) -> tuple[dict[str, Any], float, float
     return hw, vram, ram
 
 
-def _run_hf(args: argparse.Namespace, interactive: bool = False) -> None:
+def _hf_fetch(args: argparse.Namespace, query: str | None, show_all: bool, limit: int) -> dict[str, Any]:
     hw, vram, ram = _hf_hardware(args)
-    query = getattr(args, "query", None)
-    if isinstance(query, list):
-        query = " ".join(query).strip()
-    query = query or None
-    limit = max(1, int(args.limit or 10))
-    sort = args.sort
-    if sort and sort.lower() not in hf_search.SORT_KEYS:
-        raise SystemExit(f"Unknown --sort '{sort}'. Use: downloads, trending, likes, modified, relevance")
+    sort = getattr(args, "sort", None)
     error = None
     try:
         data = hf_search.search_hf(
@@ -603,10 +620,10 @@ def _run_hf(args: argparse.Namespace, interactive: bool = False) -> None:
             limit=limit,
             vram_gb=vram,
             ram_gb=ram,
-            show_all=bool(args.all),
-            coding=bool(args.coding),
-            tag=args.tag,
-            min_vram=args.min_vram,
+            show_all=show_all,
+            coding=bool(getattr(args, "coding", False)),
+            tag=getattr(args, "tag", None),
+            min_vram=getattr(args, "min_vram", None),
         )
     except hf_search.HFError as e:
         error = str(e)
@@ -618,26 +635,243 @@ def _run_hf(args: argparse.Namespace, interactive: bool = False) -> None:
             "hidden_too_big": 0,
             "fallback": "local-catalog",
             "error": error,
-            "results": hf_search.catalog_fallback(load_catalog(), vram, ram, bool(args.all), limit),
+            "results": hf_search.catalog_fallback(load_catalog(), vram, ram, show_all, limit),
         }
-    data["hardware"]["gpu_name"] = None if hw["gpu"].get("override") else hw["gpu"].get("name")
-    if args.vram_gb is not None:
-        data["hardware"]["gpu_name"] = None
+    data["hardware"]["gpu_name"] = None if (hw["gpu"].get("override") or args.vram_gb is not None) else hw["gpu"].get("name")
+    local = _local_models_cached(hw, refresh=True)
+    installed_models.annotate(data.get("results") or [], local)
+    data["error"] = error
+    return data
+
+
+def _run_hf(args: argparse.Namespace, interactive: bool = False) -> None:
+    query = getattr(args, "query", None)
+    if isinstance(query, list):
+        query = " ".join(query).strip()
+    query = query or None
+    limit = max(1, int(args.limit or 10))
+    sort = args.sort
+    if sort and sort.lower() not in hf_search.SORT_KEYS:
+        raise SystemExit(f"Unknown --sort '{sort}'. Use: downloads, trending, likes, modified, relevance")
+    data = _hf_fetch(args, query, bool(args.all), limit)
+    error = data.get("error")
 
     if args.json:
         print(json.dumps(data, indent=2))
+        return
+    wants_ui = (interactive or (sys.stdin.isatty() and sys.stdout.isatty())) and _tui_ok()
+    if wants_ui and not error:
+        _hf_browser(query, args, initial=data)
         return
     if error:
         print(f"Hugging Face unavailable: {error}")
         print("Showing the curated Local AI Studio catalog instead (filtered for this hardware):")
         print()
         hf_search.print_results(data, title="Curated catalog models (offline fallback)")
+        if wants_ui or (interactive and sys.stdin.isatty()):
+            _hf_pick_prompt(data)
         return
     hf_search.print_results(data)
     if interactive or (
         sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("STUDIO_NO_PROMPT")
     ):
         _hf_pick_prompt(data)
+
+
+def _row_label(i: int, r: dict[str, Any]) -> str:
+    size = f"{r['size_gb']:.2f} GB" + ("~" if r.get("size_source") == "est" else "")
+    own = f"  {r['installed_badge']}" if r.get("installed_status") else ""
+    return f"{r['repo']}  [{r.get('best_quant') or '?'}, {size}, {r['fit']}]{own}"
+
+
+def _hf_detail_lines(r: dict[str, Any]) -> list[str]:
+    lines = [r["repo"], f"  URL:        {r['url']}"]
+    lines.append(
+        f"  Best quant: {r.get('best_quant') or '?'} | size {r['size_gb']:.2f} GB"
+        f"{' (estimated)' if r.get('size_source') == 'est' else ''} | needs ~{r['est_vram_gb']:.1f} GB | {r['fit']}"
+    )
+    if r.get("file"):
+        shard = f" ({r['shards']} shards)" if (r.get("shards") or 1) > 1 else ""
+        lines.append(f"  File:       {r['file']}{shard}")
+    if r.get("variants_available"):
+        lines.append(f"  Quants:     {', '.join(r['variants_available'])}")
+    lines.append(f"  Params:     {r.get('params_label', '?')} | context {hf_search.human_ctx(r.get('context_length'))}")
+    if r.get("installed_status"):
+        lines.append(f"  On disk:    {r['installed_status']}  ({', '.join(r.get('installed_files') or [])})")
+        if r.get("local_model_keys"):
+            lines.append(f"  LM Studio:  {', '.join(r['local_model_keys'])}")
+    else:
+        lines.append("  On disk:    not downloaded")
+    lines.append(f"  Download:   {r['lms_command']}")
+    return lines
+
+
+def _lms_key_for(r: dict[str, Any]) -> str | None:
+    keys = r.get("local_model_keys") or []
+    return keys[0] if keys else None
+
+
+def _load_local_model(r: dict[str, Any]) -> None:
+    key = _lms_key_for(r)
+    lms = find_lms_bin()
+    if not key or not lms:
+        tui.page(["Could not find this model in LM Studio's model list."], title="Load model")
+        return
+    if not tui.confirm(f"Load '{key}' in LM Studio now (lms load)?", default=False):
+        return
+    subprocess.run([lms, "load", key, "--gpu", "max", "--yes"], check=False)
+    tui.ask("Press Enter to continue...")
+
+
+def wire_model_interactive(model_id: str, ctx: int | None = None) -> None:
+    agents = [a for a in agent_sync.detect_agents()]
+    labels = []
+    for a in agents:
+        cur = f" (current: {a['current_model']})" if a.get("current_model") else ""
+        mode = "auto-wire" if a["mode"] == "auto" else "snippet"
+        labels.append(f"{a['id']:<9} {a['name']} [{mode}]{cur}")
+    labels.append("all auto-wire agents (hermes + pi)")
+    action, idx = tui.choose(labels, title=f"Wire '{model_id}' into which agent?", hints="[j/k] move  [Enter] select  [b/Esc] back")
+    if action != "select":
+        return
+    targets = ["all"] if idx == len(agents) else [agents[idx]["id"]]
+    import io
+    buf = io.StringIO()
+    old_stdout = sys.stdout
+    try:
+        sys.stdout = buf
+        agent_sync.wire(model_id, targets, ctx=ctx, dry_run=True)
+    finally:
+        sys.stdout = old_stdout
+    preview = buf.getvalue().splitlines()
+    auto = [t for t in targets if t in ("all", "hermes", "pi")]
+    keys_map = {"y": "apply"} if auto else {}
+    hints = "[j/k] scroll  [b/Esc] back" + ("  [y] apply these changes" if auto else "")
+    act = tui.page(preview + ["", "(preview only - nothing written yet)"] if auto else preview,
+                   title=f"Wire '{model_id}' - preview", hints=hints, keys=keys_map)
+    if act == "apply":
+        buf = io.StringIO()
+        try:
+            sys.stdout = buf
+            agent_sync.wire(model_id, targets, ctx=ctx, dry_run=False, yes=True)
+        finally:
+            sys.stdout = old_stdout
+        tui.page(buf.getvalue().splitlines(), title=f"Wire '{model_id}' - done")
+
+
+def _hf_detail(r: dict[str, Any]) -> str:
+    """Detail screen. Returns 'back' or 'quit'."""
+    while True:
+        lines = _hf_detail_lines(r)
+        owned = bool(r.get("installed"))
+        keys: dict[str, str] = {"w": "wire"}
+        if owned:
+            lines += ["", "You already have this model on disk - no need to download it again.",
+                      "  [u] load it in LM Studio    [w] wire into agents    [x] download anyway (another quant)",
+                      "  [b/Esc] back"]
+            keys["u"] = "load"
+            keys["x"] = "download"
+            hints = "[u] load  [w] wire into agents  [x] download anyway  [b/Esc] back  [?] help"
+        else:
+            if r.get("have_other_quant"):
+                lines += ["", f"You already have this model in another quant ({', '.join(r.get('installed_quants') or [])})."]
+            lines += ["", "  [d] download with LM Studio    [w] wire into agents    [b/Esc] back"]
+            keys["d"] = "download"
+            hints = "[d] download  [w] wire into agents  [b/Esc] back  [?] help  [j/k] scroll"
+        act = tui.page(lines, title="Model details", hints=hints, keys=keys)
+        if act in ("back", "quit"):
+            if act == "quit":
+                return "quit"
+            return "back"
+        if act == "load":
+            _load_local_model(r)
+        elif act == "wire":
+            key = _lms_key_for(r)
+            if not key:
+                tui.page(["This model is not in LM Studio yet.",
+                          "Download it first (lms get), then wire it into your agents.",
+                          "", f"  {r['lms_command']}"], title="Wire into agents")
+                continue
+            ctx = r.get("context_length") if isinstance(r.get("context_length"), int) else None
+            wire_model_interactive(key, None)
+        elif act == "download":
+            lms = find_lms_bin()
+            if not lms:
+                tui.page(["LM Studio CLI ('lms') not found.", f"Download manually: {r['lms_command']}"], title="Download")
+                continue
+            msg = f"Download {r['repo']} with LM Studio now?"
+            if owned:
+                msg = f"{r['repo']} is already installed. Download another copy/quant anyway?"
+            elif r.get("have_other_quant"):
+                msg = (f"You already have this model in another quant ({', '.join(r.get('installed_quants') or [])}). "
+                       f"Download {r.get('best_quant') or 'this quant'} anyway?")
+            if tui.confirm(msg, default=False):
+                subprocess.run([lms, "get", r["url"], "--gguf"], check=False)
+                _LOCAL_CACHE.pop("data", None)
+                tui.ask("Press Enter to continue...")
+                return "back"
+
+
+def _hf_browser(query: str | None, args: argparse.Namespace, initial: dict[str, Any] | None = None) -> None:
+    show_all = bool(getattr(args, "all", False))
+    installed_only = False
+    data = initial
+    limit = max(10, int(getattr(args, "limit", 10) or 10), 30)
+    while True:
+        if data is None:
+            data = _hf_fetch(args, query, show_all, limit)
+        rows = list(data.get("results") or [])
+        if installed_only:
+            rows = [r for r in rows if r.get("installed_status")]
+        hw = data.get("hardware", {})
+        title = f'Hugging Face search: "{query}"' if query else "Top Hugging Face GGUF models"
+        if data.get("error"):
+            title = "Curated catalog models (Hugging Face unavailable)"
+        header = [
+            f"Hardware: {hw.get('vram_gb', 0):g} GB VRAM, {hw.get('ram_gb', 0):g} GB RAM"
+            + ("  | showing ALL (including too big)" if show_all else "")
+            + ("  | only models you already have" if installed_only else ""),
+        ]
+        if data.get("error"):
+            header.append(f"Hugging Face unavailable: {data['error']}")
+        if data.get("hidden_too_big") and not show_all:
+            header.append(f"{data['hidden_too_big']} model(s) too big for this hardware hidden ([a] shows them)")
+        header.append("Yours: [INSTALLED] on disk  [LOADED] in memory  [HAVE <quant>] different quant on disk")
+        items = [_row_label(i, r) for i, r in enumerate(rows, 1)]
+        if not items:
+            items = ["(no matching models)"]
+        hints = "[Enter] details  [/] search  [h] top  [a] all  [i] mine  [b/Esc] back  [?] help  [q] quit"
+        action, idx = tui.choose(
+            items, title=title, header=header, hints=hints,
+            keys={"/": "search", "s": "search", "h": "top", "a": "all", "i": "mine", "r": "refresh"},
+        )
+        if action in ("back", "quit"):
+            return
+        if action == "select":
+            if rows:
+                if _hf_detail(rows[idx]) == "quit":
+                    return
+            continue
+        if action == "search":
+            q = tui.ask("Search Hugging Face for: ")
+            if q and q.strip():
+                query = q.strip()
+                data = None
+            continue
+        if action == "top":
+            query = None
+            data = None
+            continue
+        if action == "all":
+            show_all = not show_all
+            data = None
+            continue
+        if action == "mine":
+            installed_only = not installed_only
+            continue
+        if action == "refresh":
+            data = None
+            continue
 
 
 def _hf_pick_prompt(data: dict[str, Any]) -> None:
@@ -657,19 +891,10 @@ def _hf_pick_prompt(data: dict[str, Any]) -> None:
             continue
         r = rows[int(choice) - 1]
         print()
-        print(f"{r['repo']}")
-        print(f"  URL:        {r['url']}")
-        print(
-            f"  Best quant: {r.get('best_quant') or '?'} | size {r['size_gb']:.2f} GB"
-            f"{' (estimated)' if r.get('size_source') == 'est' else ''} | needs ~{r['est_vram_gb']:.1f} GB | {r['fit']}"
-        )
-        if r.get("file"):
-            shard = f" ({r['shards']} shards)" if (r.get("shards") or 1) > 1 else ""
-            print(f"  File:       {r['file']}{shard}")
-        if r.get("variants_available"):
-            print(f"  Quants:     {', '.join(r['variants_available'])}")
-        print(f"  Params:     {r.get('params_label', '?')} | context {hf_search.human_ctx(r.get('context_length'))}")
-        print(f"  Download:   {r['lms_command']}")
+        print("\n".join(_hf_detail_lines(r)))
+        if r.get("installed"):
+            print("  You already have this model on disk - no need to download it again.")
+            continue
         lms = find_lms_bin()
         if not lms:
             continue
@@ -679,12 +904,7 @@ def _hf_pick_prompt(data: dict[str, Any]) -> None:
             print()
             return
         if ans in ("y", "yes"):
-            cmd = [lms, "get", r["url"], "--gguf"]
-            print("  Running: " + " ".join(cmd))
-            try:
-                subprocess.run(cmd, check=False)
-            except OSError as e:
-                print(f"  Could not run lms: {e}")
+            subprocess.run([lms, "get", r["url"], "--gguf"], check=False)
 
 
 def cmd_models_hf(args: argparse.Namespace) -> None:
@@ -1580,18 +1800,47 @@ def register_subcommands(sub: argparse._SubParsersAction) -> None:
     phf2.set_defaults(func=cmd_models_hf, query=None)
 
     pmod = sub.add_parser("model", help="List, inspect, switch, auto-route, or restore LM Studio models")
-    pmod.add_argument("action", nargs="?", default="list", choices=["list", "current", "use", "auto", "restore"])
+    pmod.add_argument("action", nargs="?", default="list", choices=["list", "current", "use", "auto", "restore", "wire"])
     pmod.add_argument("target", nargs="?", default=None, help="Role or model ID (for 'use') or task description (for 'auto')")
     pmod.add_argument("extra", nargs="*", help="Additional task words (for 'auto')")
     pmod.add_argument("--json", action="store_true", help="JSON output (for 'current')")
     pmod.add_argument("--dry-run", action="store_true", help="Preview model switch without calling lms")
 
+    pmod.add_argument("--agent", default="all", help="For 'wire': all, hermes, pi, or comma list")
+    pmod.add_argument("--base-url", default=agent_sync.DEFAULT_BASE_URL, help="For 'wire': OpenAI-compatible base URL")
+    pmod.add_argument("--ctx", type=int, default=None, help="For 'wire': context length to configure")
+    pmod.add_argument("--yes", "-y", action="store_true", help="For 'wire': apply without asking")
+
     def _dispatch_model(a: argparse.Namespace) -> None:
+        if a.action == "wire":
+            if not a.target:
+                raise SystemExit("Usage: studio model wire <model-id> [--agent hermes,pi] [--dry-run] [--yes]")
+            targets = [x.strip() for x in a.agent.split(",") if x.strip()]
+            raise SystemExit(agent_sync.wire(a.target, targets, base_url=a.base_url, ctx=a.ctx, dry_run=a.dry_run, yes=a.yes))
         if a.action == "auto":
             a.task = ([a.target] if a.target else []) + list(a.extra or [])
         cmd_model(a)
 
     pmod.set_defaults(func=_dispatch_model)
+
+    pa = sub.add_parser("agents", help="List local coding agents and wire a model into them")
+    asub = pa.add_subparsers(dest="agents_cmd", required=True)
+    al = asub.add_parser("list", help="List detected agents and their current model")
+    al.add_argument("--json", action="store_true")
+    al.set_defaults(func=lambda a: agent_sync.print_agents(a.json))
+    au = asub.add_parser("use", help="Wire a model into agents (preview + confirm, with backups)")
+    au.add_argument("model", help="LM Studio model id, e.g. qwen3-14b")
+    au.add_argument("--agent", default="all", help="all, hermes, pi, or comma list (opencode, aider, continue, goose, claude, openai show snippets)")
+    au.add_argument("--base-url", default=agent_sync.DEFAULT_BASE_URL)
+    au.add_argument("--ctx", type=int, default=None, help="Context length to configure")
+    au.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
+    au.add_argument("--yes", "-y", action="store_true", help="Apply without asking")
+
+    def _agents_use(a: argparse.Namespace) -> None:
+        targets = [x.strip() for x in a.agent.split(",") if x.strip()]
+        raise SystemExit(agent_sync.wire(a.model, targets, base_url=a.base_url, ctx=a.ctx, dry_run=a.dry_run, yes=a.yes))
+
+    au.set_defaults(func=_agents_use)
 
     ph = sub.add_parser("_helper", help=argparse.SUPPRESS)
     ph.add_argument("helper_cmd", choices=["header", "resolve-game", "game-choices"])

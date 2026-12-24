@@ -38,6 +38,9 @@ Usage:
   studio models search <query> [options]  Search Hugging Face GGUF models by keyword, filtered for this PC
                                             Options: --limit N --sort <downloads|trending|likes|modified|relevance>
                                                      --vram-gb N --ram-gb N --all --coding --tag TAG --json
+  studio agents list [--json]             List detected coding agents (Hermes, pi, ...) and their model
+  studio agents use <model> [options]     Wire a local model into Hermes/pi (preview + backup) or show snippets
+                                            Options: --agent <all|hermes|pi|...> --ctx N --dry-run --yes
   studio model [list|current|use|auto|restore]
                                           Inspect, switch, auto-route, or restore LM Studio models
   studio comfy [open|start|stop|logs]     Control ComfyUI (http://127.0.0.1:8188)
@@ -281,6 +284,42 @@ for i, r in enumerate(d.get("results") or [], 1):
   done
 }
 
+TUI="$HOME/.local/share/local-ai-studio/tui.py"
+if [ ! -f "$TUI" ] && [ -f "$SCRIPT_DIR/../lib/tui.py" ]; then
+  TUI="$SCRIPT_DIR/../lib/tui.py"
+fi
+
+tui_available() {
+  [ -f "$TUI" ] && [ -t 0 ] && [ -z "${STUDIO_NO_TUI:-}" ]
+}
+
+# Scrollable "back to menu" pause. Uses the captured output of the last screen when available.
+LAST_OUTPUT=""
+pause_page() {
+  local title="${1:-Local AI Studio}"
+  if tui_available && [ -n "$LAST_OUTPUT" ] && [ -f "$LAST_OUTPUT" ]; then
+    python3 "$TUI" page --title "$title" < "$LAST_OUTPUT" || true
+  elif tui_available; then
+    printf 'Press Enter, b, or Esc to return to the menu.\n' | python3 "$TUI" page --title "$title" || true
+  else
+    read -rp "Press Enter to return to menu..." || return 1
+  fi
+  [ -n "$LAST_OUTPUT" ] && rm -f "$LAST_OUTPUT"
+  LAST_OUTPUT=""
+  return 0
+}
+
+# Run a command, showing output live while saving it so it can be scrolled afterwards.
+run_show() {
+  if tui_available; then
+    [ -n "$LAST_OUTPUT" ] && rm -f "$LAST_OUTPUT"
+    LAST_OUTPUT=$(mktemp)
+    "$@" 2>&1 | tee "$LAST_OUTPUT" || true
+  else
+    "$@" || true
+  fi
+}
+
 interactive_menu() {
   local hw_label
   hw_label=$("$CLI" _helper header 2>/dev/null || echo "Local AI")
@@ -321,7 +360,11 @@ interactive_menu() {
     fi
     local choice=""
     printf '\n'
-    read -rp "Choice (number, R, r1, o1, p, q): " choice || break
+    if tui_available; then
+      choice=$(printf '%s\n' "$menu_out" | python3 "$TUI" prompt --title "Local AI Studio" --prompt "Choice (number, R, r1, o1, p, q): ") || break
+    else
+      read -rp "Choice (number, R, r1, o1, p, q): " choice || break
+    fi
     choice="${choice#"${choice%%[![:space:]]*}"}"
     choice="${choice%"${choice##*[![:space:]]}"}"
     [ -z "$choice" ] && continue
@@ -330,12 +373,12 @@ interactive_menu() {
     case "$choice" in
       [Rr])
         python3 "$PM" resume || true
-        read -rp "Press Enter to return to menu..." || break
+        pause_page "Local AI Studio" || break
         continue
         ;;
       [Rr][0-9]*)
         python3 "$PM" resume "${choice:1}" || true
-        read -rp "Press Enter to return to menu..." || break
+        pause_page "Local AI Studio" || break
         continue
         ;;
       [Oo][0-9]*)
@@ -344,8 +387,8 @@ interactive_menu() {
         continue
         ;;
       [Pp])
-        python3 "$PM" list || true
-        read -rp "Press Enter to return to menu..." || break
+        run_show python3 "$PM" list || true
+        pause_page "Local AI Studio" || break
         continue
         ;;
       [Qq]|quit|exit)
@@ -364,8 +407,8 @@ interactive_menu() {
         prompt=$(gum input --width 80 --placeholder "Describe the image..." --prompt "Prompt: ") || continue
         [ -z "$prompt" ] && continue
         size=$(gum choose --header "Aspect ratio:" "1024x1024" "1280x720" "720x1280") || continue
-        "$CLI" image "$prompt" --size "$size" || true
-        read -rp "Press Enter to return to menu..."
+        run_show "$CLI" image "$prompt" --size "$size" || true
+        pause_page "Local AI Studio"
         ;;
       2.*)
         img=""
@@ -383,8 +426,8 @@ interactive_menu() {
         if gum confirm "Temporarily unload LM Studio during video render for extra VRAM? (auto-reloads after)"; then
           unload_flag=(--unload-llm)
         fi
-        "$CLI" video "$img" "$prompt" --frames "$frames" --size "$size" "${unload_flag[@]}" || true
-        read -rp "Press Enter to return to menu..."
+        run_show "$CLI" video "$img" "$prompt" --frames "$frames" --size "$size" "${unload_flag[@]}" || true
+        pause_page "Local AI Studio"
         ;;
       3.*)
         style=$(gum choose --header "Asset style:" "icon" "sprite" "pixel" "tile" "concept") || continue
@@ -395,8 +438,8 @@ interactive_menu() {
         if [[ "$style" =~ ^(icon|sprite|pixel)$ ]] && gum confirm "Remove solid background (transparent PNG)?"; then
           rmbg=(--remove-bg)
         fi
-        "$CLI" asset "$prompt" --style "$style" --size "$size" "${rmbg[@]}" || true
-        read -rp "Press Enter to return to menu..."
+        run_show "$CLI" asset "$prompt" --style "$style" --size "$size" "${rmbg[@]}" || true
+        pause_page "Local AI Studio"
         ;;
       3D*)
         act3d=$(gum choose --header "3D Printable workflow:" \
@@ -414,7 +457,7 @@ interactive_menu() {
             hmm=$(gum input --width 20 --value "80" --prompt "Height (mm): ") || continue
             open_flag=()
             gum confirm "Open finished STL in slicer?" && open_flag=(--open)
-            "$CLI" 3d text "$prompt" --engine "$eng" --height-mm "${hmm:-80}" "${open_flag[@]}" || true
+            run_show "$CLI" 3d text "$prompt" --engine "$eng" --height-mm "${hmm:-80}" "${open_flag[@]}" || true
             ;;
           Image*)
             img=$(gum input --width 80 --placeholder "/path/to/image.png" --prompt "Image: ") || continue
@@ -423,14 +466,14 @@ interactive_menu() {
             hmm=$(gum input --width 20 --value "80" --prompt "Height (mm): ") || continue
             open_flag=()
             gum confirm "Open finished STL in slicer?" && open_flag=(--open)
-            "$CLI" 3d image "$img" --engine "$eng" --height-mm "${hmm:-80}" "${open_flag[@]}" || true
+            run_show "$CLI" 3d image "$img" --engine "$eng" --height-mm "${hmm:-80}" "${open_flag[@]}" || true
             ;;
           Parametric*)
             prompt=$(gum input --width 80 --placeholder "e.g. 60x40x30mm cable organizer box with 2.5mm walls" --prompt "Part: ") || continue
             [ -z "$prompt" ] && continue
             open_flag=()
             gum confirm "Open finished STL in slicer?" && open_flag=(--open)
-            "$CLI" 3d cad "$prompt" "${open_flag[@]}" || true
+            run_show "$CLI" 3d cad "$prompt" "${open_flag[@]}" || true
             ;;
           Repair*)
             mf=$(gum input --width 80 --placeholder "/path/to/model.glb" --prompt "Mesh file: ") || continue
@@ -440,20 +483,20 @@ interactive_menu() {
             [ -n "$hmm" ] && h_flag=(--height-mm "$hmm")
             open_flag=()
             gum confirm "Open repaired STL in slicer?" && open_flag=(--open)
-            "$CLI" 3d repair "$mf" "${h_flag[@]}" "${open_flag[@]}" || true
+            run_show "$CLI" 3d repair "$mf" "${h_flag[@]}" "${open_flag[@]}" || true
             ;;
           3D*)
-            "$CLI" 3d status || true
+            run_show "$CLI" 3d status || true
             ;;
         esac
-        read -rp "Press Enter to return to menu..."
+        pause_page "Local AI Studio"
         ;;
       4.*)
         scaffold_game
-        read -rp "Press Enter to return to menu..."
+        pause_page "Local AI Studio"
         ;;
       5.*)
-        STUDIO_NO_PROMPT=1 "$CLI" models recommend || true
+        run_show env STUDIO_NO_PROMPT=1 "$CLI" models recommend || true
         echo ""
         while true; do
           mact=$(gum choose --header "Model setup action:" \
@@ -462,21 +505,30 @@ interactive_menu() {
             "Download & integrate one role (agent / code / fast)" \
             "[h] Top Hugging Face models for my hardware" \
             "[s] Search Hugging Face models" \
+            "[w] Wire a downloaded model into agents (Hermes, pi, ...)" \
             "Back to menu") || break
           case "$mact" in
-            Preview*) "$CLI" models setup --role all --dry-run || true ;;
-            Download*all*) "$CLI" models setup --role all || true ;;
+            Preview*) run_show "$CLI" models setup --role all --dry-run || true ;;
+            Download*all*) run_show "$CLI" models setup --role all || true ;;
             Download*one*)
               rchoice=$(gum choose --header "Role to install:" "agent" "code" "fast" "heavy") || continue
-              "$CLI" models setup --role "$rchoice" || true
+              run_show "$CLI" models setup --role "$rchoice" || true
               ;;
             *Hugging\ Face\ models\ for\ my\ hardware*)
-              hf_browse_loop || true
+              STUDIO_NO_PROMPT= "$CLI" models hf || true
               ;;
             *Search\ Hugging\ Face*)
               hf_query=$(gum input --header "Search Hugging Face GGUF models:" --placeholder "e.g. qwen coder, devstral, llama") || continue
               if [ -n "$hf_query" ]; then
-                hf_browse_loop "$hf_query" || true
+                STUDIO_NO_PROMPT= "$CLI" models search "$hf_query" || true
+              fi
+              ;;
+            *Wire*)
+              "$CLI" model list || true
+              wire_model=$(gum input --header "Model id to wire into agents:" --placeholder "e.g. qwen3-14b") || continue
+              if [ -n "$wire_model" ]; then
+                wire_agent=$(gum choose --header "Wire into which agent?" "all" "hermes" "pi") || continue
+                "$CLI" agents use "$wire_model" --agent "${wire_agent:-all}" || true
               fi
               ;;
             *) break ;;
@@ -484,7 +536,7 @@ interactive_menu() {
         done
         ;;
       6.*)
-        "$CLI" model list || true
+        run_show "$CLI" model list || true
         echo ""
         sact=$(gum choose --header "Switch coding model:" \
           "Use 'agent' role" \
@@ -495,21 +547,21 @@ interactive_menu() {
           "Restore previous model" \
           "Back to menu") || continue
         case "$sact" in
-          *agent*) "$CLI" model use agent || true ;;
-          *code*) "$CLI" model use code || true ;;
-          *fast*) "$CLI" model use fast || true ;;
-          *heavy*) "$CLI" model use heavy || true ;;
+          *agent*) run_show "$CLI" model use agent || true ;;
+          *code*) run_show "$CLI" model use code || true ;;
+          *fast*) run_show "$CLI" model use fast || true ;;
+          *heavy*) run_show "$CLI" model use heavy || true ;;
           Auto*)
             task=$(gum input --width 80 --placeholder "e.g. godot rpg combat refactor" --prompt "Task: ") || continue
-            [ -n "$task" ] && "$CLI" model auto "$task" || true
+            [ -n "$task" ] && run_show "$CLI" model auto "$task" || true
             ;;
-          Restore*) "$CLI" model restore || true ;;
+          Restore*) run_show "$CLI" model restore || true ;;
         esac
-        read -rp "Press Enter to return to menu..."
+        pause_page "Local AI Studio"
         ;;
       7.*)
         "$CLI" comfy open
-        read -rp "Press Enter to return to menu..."
+        pause_page "Local AI Studio"
         ;;
       8.*)
         nohup "$HOME/.local/bin/godot" >/dev/null 2>&1 &
@@ -522,25 +574,26 @@ interactive_menu() {
         sleep 1
         ;;
       10.*)
-        "$CLI" status
-        read -rp "Press Enter to return to menu..."
+        run_show "$CLI" status
+        pause_page "Local AI Studio"
         ;;
       11.*)
         act=$(gum choose --header "VRAM action:" "Free VRAM (keep ComfyUI open)" "Stop ComfyUI completely") || continue
-        if [[ "$act" == Free* ]]; then "$CLI" free; else "$CLI" stop; fi
-        read -rp "Press Enter to return to menu..."
+        if [[ "$act" == Free* ]]; then run_show "$CLI" free; else run_show "$CLI" stop; fi
+        pause_page "Local AI Studio"
         ;;
       12.*)
         if [ -f "$GUIDE" ]; then
-          if command -v gum >/dev/null 2>&1; then gum pager < "$GUIDE"; else less "$GUIDE"; fi
+          if tui_available; then python3 "$TUI" page --title "Quick Guide" < "$GUIDE" || true
+          elif command -v gum >/dev/null 2>&1; then gum pager < "$GUIDE"; else less "$GUIDE"; fi
         else
           show_help
-          read -rp "Press Enter..."
+          pause_page "Quick Guide"
         fi
         ;;
       R.*)
         python3 "$PM" resume || true
-        read -rp "Press Enter to return to menu..." || break
+        pause_page "Local AI Studio" || break
         ;;
       Quit)
         break
@@ -561,7 +614,7 @@ fi
 cmd="$1"
 shift
 case "$cmd" in
-  image|asset|video|3d|comfy|status|free|stop|models|recommend|model|hf|_helper)
+  image|asset|video|3d|comfy|status|free|stop|models|recommend|model|hf|agents|_helper)
     exec "$CLI" "$cmd" "$@"
     ;;
   game)
