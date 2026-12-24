@@ -400,8 +400,25 @@ def is_llm_candidate(m: dict[str, Any]) -> bool:
     return True
 
 
-def lms_hint(repo: str, quant: str | None, filename: str | None = None) -> str:
+def lms_hint(repo: str, quant: str | None = None, filename: str | None = None) -> str:
+    """Exact-quant download command.
+
+    LM Studio's 'lms get' treats the last path segment of a Hugging Face URL as a
+    file-name preference (verified in the lms CLI source: tryParseHuggingFaceUrl ->
+    fileNamePreference), so pointing at the exact .gguf file downloads that quant,
+    including all of its shards.
+    """
+    if filename:
+        name = str(filename).rsplit("/", 1)[-1]
+        return f"lms get https://huggingface.co/{repo}/{name} --gguf"
+    if quant and quant != "?":
+        return f"lms get {repo}@{quant} --gguf"
     return f"lms get https://huggingface.co/{repo} --gguf"
+
+
+def lms_args(repo: str, quant: str | None = None, filename: str | None = None) -> list[str]:
+    """Arguments for subprocess: ['get', <target>, '--gguf']."""
+    return lms_hint(repo, quant, filename).split()[1:]
 
 
 def _params_from_gguf(m: dict[str, Any]) -> float | None:
@@ -478,6 +495,8 @@ def build_result(
     gguf = m.get("gguf") or {}
     quant = chosen.get("quant") or "?"
     filename = chosen.get("filename")
+    variant_rows = build_variants(exact, chosen, size_source)
+    sizes = [v["size_gb"] for v in variant_rows]
     return {
         "repo": repo,
         "url": f"{HF_BASE}/{repo}",
@@ -499,8 +518,40 @@ def build_result(
         "est_vram_gb": round(chosen["need_gb"], 2),
         "fit": chosen["fit"],
         "variants_available": sorted({v.get("quant") for v in variants if v.get("quant")}, key=quant_quality),
+        "variants": variant_rows,
+        "variant_count": len(variant_rows),
+        "size_min_gb": round(min(sizes), 2) if sizes else None,
+        "size_max_gb": round(max(sizes), 2) if sizes else None,
         "lms_command": lms_hint(repo, quant, filename),
     }
+
+
+def build_variants(exact: list[dict[str, Any]], chosen: dict[str, Any], size_source: str) -> list[dict[str, Any]]:
+    """All usable quants of a repo, best quality first, with the recommended one flagged."""
+    out = []
+    for v in exact:
+        if not v.get("size_bytes") or v["size_bytes"] < MIN_MODEL_BYTES:
+            continue
+        size_gb = v["size_bytes"] / GB
+        fit = v.get("fit")
+        need = v.get("need_gb")
+        if fit is None or need is None:
+            fit, need = FIT_TOO_BIG, required_memory_gb(size_gb)
+        out.append({
+            "quant": v.get("quant") or "?",
+            "file": v.get("filename"),
+            "files": list(v.get("files") or []),
+            "shards": int(v.get("shards") or 1),
+            "size_gb": round(size_gb, 2),
+            "size_source": size_source if v.get("size_known", True) else "est",
+            "need_gb": round(need, 2),
+            "fit": fit,
+            "recommended": v is chosen or (
+                v.get("quant") == chosen.get("quant") and v.get("filename") == chosen.get("filename")
+            ),
+        })
+    out.sort(key=lambda v: (not v["recommended"], -quant_quality(v["quant"]), -v["size_gb"]))
+    return out
 
 
 def search_hf(
@@ -652,9 +703,9 @@ def print_results(data: dict[str, Any], title: str | None = None, numbered: bool
     repo_w = max(18, width - (74 if wide else 42) - (own_w + 1 if any_owned else 0))
     own_head = f" {'Yours':<{own_w}}" if any_owned else ""
     if wide:
-        head = f"{'#':>2}  {'Model (Hugging Face repo)':<{repo_w}} {'Params':>6} {'Quant':<10} {'Size':>8} {'Ctx':>5} {'Fit':<9}{own_head} {'Downloads':>9} {'Likes':>6}"
+        head = f"{'#':>2}  {'Model (Hugging Face repo)':<{repo_w}} {'Params':>6} {'Quant':<10} {'Size':>9} {'Ctx':>5} {'Fit':<9}{own_head} {'Downloads':>9} {'Likes':>6}"
     else:
-        head = f"{'#':>2}  {'Model (Hugging Face repo)':<{repo_w}} {'Quant':<10} {'Size':>8} {'Fit':<9}{own_head}"
+        head = f"{'#':>2}  {'Model (Hugging Face repo)':<{repo_w}} {'Quant':<10} {'Size':>9} {'Fit':<9}{own_head}"
     print(head)
     print("-" * min(width, len(head)))
 
@@ -664,27 +715,33 @@ def print_results(data: dict[str, Any], title: str | None = None, numbered: bool
         return " " + f"{_short(own_label(row), own_w):<{own_w}}"
 
     for i, r in enumerate(rows, 1):
-        size = f"{r['size_gb']:.2f}GB" + ("~" if r.get("size_source") == "est" else "")
+        size = f"{r['size_gb']:.2f} GB" + ("~" if r.get("size_source") == "est" else "")
         num = f"{i:>2}" if numbered else "  "
         if wide:
             print(
                 f"{num}  {_short(r['repo'], repo_w):<{repo_w}} {r.get('params_label', '?'):>6} "
-                f"{_short(str(r.get('best_quant') or '?'), 10):<10} {size:>8} {human_ctx(r.get('context_length')):>5} "
+                f"{_short(str(r.get('best_quant') or '?'), 10):<10} {size:>9} {human_ctx(r.get('context_length')):>5} "
                 f"{r['fit']:<9}{own_cell(r)} {human_count(r.get('downloads')):>9} {human_count(r.get('likes')):>6}"
             )
         else:
             print(
                 f"{num}  {_short(r['repo'], repo_w):<{repo_w}} {_short(str(r.get('best_quant') or '?'), 10):<10} "
-                f"{size:>8} {r['fit']:<9}{own_cell(r)}"
+                f"{size:>9} {r['fit']:<9}{own_cell(r)}"
             )
             extra = f"    params {r.get('params_label', '?')} | ctx {human_ctx(r.get('context_length'))} | downloads {human_count(r.get('downloads'))} | likes {human_count(r.get('likes'))}"
             print(extra)
+        n_var = r.get("variant_count") or len(r.get("variants") or [])
+        if n_var > 1:
+            rng = ""
+            if r.get("size_min_gb") is not None and r.get("size_max_gb") is not None:
+                rng = f" ({r['size_min_gb']:.2f}-{r['size_max_gb']:.2f} GB)"
+            print(f"    {n_var} quants available{rng}; open the model to pick a quant")
     print()
     if any_owned:
         print("Yours: INSTALLED = this quant is already on disk | LOADED = in memory now | HAVE <quant> = you have a different quant")
     legend = [
         "Fit: FITS VRAM = runs fully on the GPU | RAM+GPU = partial offload to system RAM | TOO BIG = won't fit",
-        "Quant = best-quality quantization that fits your hardware; Size~ = estimated from parameter count",
+        "Size = download size of the best-fitting quant (Size~ = estimated from parameter count); open a model to see every quant",
     ]
     for line in legend:
         for w in textwrap.wrap(line, width):

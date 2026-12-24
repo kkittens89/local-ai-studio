@@ -111,6 +111,16 @@ Every interactive screen (main menu with the projects panel, projects list, reco
 
 In the Hugging Face browser: `Enter` opens details, `/` or `s` searches, `h` shows top models, `a` toggles models that are too big, `i` shows only models you already have, and `r` refreshes. The main menu keeps its typed shortcuts (`1`-`12`, `3d`, `R`, `r1`, `o1`, `p`, `q`). When output is piped or not a terminal, pages print plainly with no escape codes. Set `STUDIO_NO_TUI=1` to turn the scrollable screens off.
 
+### Choosing a quant, arrow-key menus, and empty searches
+
+Opening a Hugging Face model shows **every usable quantized version** in that repo (sidecars such as `mmproj`, MTP/draft heads, and LoRAs are skipped; split shards are summed and marked like `54.66 GB (2 files)`). The auto-picked quant is listed first and marked `RECOMMENDED`; the others follow from highest to lowest quality. Each line shows the exact download size in GB (`~` only when estimated), the memory needed including overhead, a fit tag (`FITS VRAM`, `RAM+GPU`, `TOO BIG`), and `INSTALLED` or `LOADED` when that exact quant is already on disk or in memory. Move with `Up`/`Down` (or `j`/`k`) and press `Enter` to download the highlighted quant. The confirmation repeats the size and the free disk space, for example `Download <repo> [Q4_K_S] - 13.55 GB? Free disk: 178.8 GB on ~/.lmstudio/models [y/N]`, and nothing downloads unless you answer yes. The download runs `lms get https://huggingface.co/<repo>/<file>.gguf --gguf`, which tells LM Studio to fetch that exact file. `--json` output includes a `variants` list with `quant`, `size_gb`, `size_source`, `shards`, `fit`, `need_gb`, `recommended`, `installed`, and `loaded`, plus `variant_count`, `size_min_gb`, and `size_max_gb`.
+
+The main menu and every chooser (model setup actions, 3D workflow, switch model, aspect/style/size pickers, projects list, agent wiring) show a highlighted selection that moves with `Up`/`Down`; `Enter` activates it. On the main menu the side-panel projects are part of the same selection (Enter resumes that project), and typed shortcuts (`1`-`12`, `3d`, `R`, `r1`, `o1`, `p`, `q`) still work. The projects list lets you pick a project and then resume or open it.
+
+When a search finds nothing, the screen explains why (for example `No models matched within your 16 GB VRAM budget - 3 larger model(s) matched "..." and are hidden.`, `No downloaded models matched "..."`, or `No GGUF models matched "..." on Hugging Face.`) and offers arrow-key actions: `[a]` show all sizes, `[i]` show all models (not just downloaded), `[s]` search again, `[h]` browse top models, and `[b]` back.
+
+Sizes are shown everywhere: the results table always keeps its `Size` column and notes how many quants a repo has, the model detail header shows free disk space and the recommended download size, and `studio models recommend` shows each model's size and how much is left to download.
+
 ### Wire a model into Hermes, pi, and other agents
 
 ```bash

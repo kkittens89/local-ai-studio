@@ -131,7 +131,7 @@ scaffold_game() {
   name=$(echo "$name" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-_')
 
   if [ -z "$engine" ] && command -v gum >/dev/null 2>&1 && [ -t 0 ]; then
-    engine=$(gum choose --header "Pick game engine:" "Godot 4.8 (~/Games/$name)" "Web / Game Vibes (~/Games/vibes/$name)")
+    engine=$(ui_choose "Pick game engine:" "Godot 4.8 (~/Games/$name)" "Web / Game Vibes (~/Games/vibes/$name)")
   fi
 
   local dir
@@ -165,7 +165,7 @@ PROJ
   fi
 
   if [ -z "$agent" ] && command -v gum >/dev/null 2>&1 && [ -t 0 ]; then
-    agent=$(gum choose --header "Launch an AI coding agent in $dir?" "pi (terminal)" "hermes (terminal)" "Open in Godot" "Just show path")
+    agent=$(ui_choose "Launch an AI coding agent in $dir?" "pi (terminal)" "hermes (terminal)" "Open in Godot" "Just show path")
   fi
 
   case "$agent" in
@@ -250,7 +250,7 @@ except Exception:
 for i, r in enumerate(d.get("results") or [], 1):
     print("%d. %s  [%s, %.2f GB, %s]" % (i, r["repo"], r.get("best_quant") or "?", r["size_gb"], r["fit"]))
 ')
-    pick=$(gum choose --header "Pick a model to download, or an action:" "${lines[@]}" \
+    pick=$(ui_choose "Pick a model to download, or an action:" "${lines[@]}" \
       "Search Hugging Face" "Show/hide models too big for this PC" "Back") || return 0
     case "$pick" in
       Back|"") return 0 ;;
@@ -285,7 +285,7 @@ for i, r in enumerate(d.get("results") or [], 1):
 }
 
 TUI="$HOME/.local/share/local-ai-studio/tui.py"
-if [ ! -f "$TUI" ] && [ -f "$SCRIPT_DIR/../lib/tui.py" ]; then
+if [ -f "$SCRIPT_DIR/../lib/tui.py" ]; then
   TUI="$SCRIPT_DIR/../lib/tui.py"
 fi
 
@@ -317,6 +317,17 @@ run_show() {
     "$@" 2>&1 | tee "$LAST_OUTPUT" || true
   else
     "$@" || true
+  fi
+}
+
+# Arrow-key chooser used by every menu screen (falls back to gum when the TUI is off).
+ui_choose() {
+  local header="$1"
+  shift
+  if tui_available; then
+    printf '%s\n' "$@" | python3 "$TUI" choose --title "$header"
+  else
+    gum choose --header "$header" "$@"
   fi
 }
 
@@ -361,7 +372,7 @@ interactive_menu() {
     local choice=""
     printf '\n'
     if tui_available; then
-      choice=$(printf '%s\n' "$menu_out" | python3 "$TUI" prompt --title "Local AI Studio" --prompt "Choice (number, R, r1, o1, p, q): ") || break
+      choice=$({ printf '%s\n' "$menu_out"; printf '%s\n' '@@ITEMS@@'; printf '%s\n' "${menu_items[@]}"; } | python3 "$TUI" menu --title "Local AI Studio" --prompt "Choice (arrows + Enter, or number, R, r1, o1, p, q): ") || break
     else
       read -rp "Choice (number, R, r1, o1, p, q): " choice || break
     fi
@@ -387,7 +398,7 @@ interactive_menu() {
         continue
         ;;
       [Pp])
-        run_show python3 "$PM" list || true
+        python3 "$PM" list || true
         pause_page "Local AI Studio" || break
         continue
         ;;
@@ -406,7 +417,7 @@ interactive_menu() {
       1.*)
         prompt=$(gum input --width 80 --placeholder "Describe the image..." --prompt "Prompt: ") || continue
         [ -z "$prompt" ] && continue
-        size=$(gum choose --header "Aspect ratio:" "1024x1024" "1280x720" "720x1280") || continue
+        size=$(ui_choose "Aspect ratio:" "1024x1024" "1280x720" "720x1280") || continue
         run_show "$CLI" image "$prompt" --size "$size" || true
         pause_page "Local AI Studio"
         ;;
@@ -419,9 +430,9 @@ interactive_menu() {
         [ -z "$img" ] && continue
         prompt=$(gum input --width 80 --placeholder "Describe the motion (e.g. gentle camera pan, flickering firelight)..." --prompt "Motion: ") || continue
         [ -z "$prompt" ] && continue
-        frames=$(gum choose --header "Clip length:" "49 (3s fast)" "81 (5s)") || continue
+        frames=$(ui_choose "Clip length:" "49 (3s fast)" "81 (5s)") || continue
         frames="${frames%% *}"
-        size=$(gum choose --header "Resolution:" "832x480" "640x368" "480x832" "640x640") || continue
+        size=$(ui_choose "Resolution:" "832x480" "640x368" "480x832" "640x640") || continue
         unload_flag=()
         if gum confirm "Temporarily unload LM Studio during video render for extra VRAM? (auto-reloads after)"; then
           unload_flag=(--unload-llm)
@@ -430,10 +441,10 @@ interactive_menu() {
         pause_page "Local AI Studio"
         ;;
       3.*)
-        style=$(gum choose --header "Asset style:" "icon" "sprite" "pixel" "tile" "concept") || continue
+        style=$(ui_choose "Asset style:" "icon" "sprite" "pixel" "tile" "concept") || continue
         prompt=$(gum input --width 80 --placeholder "Describe the asset (e.g. glowing health potion)..." --prompt "Asset: ") || continue
         [ -z "$prompt" ] && continue
-        size=$(gum choose --header "Output size:" "256x256" "128x128" "64x64" "512x512" "1024x1024") || continue
+        size=$(ui_choose "Output size:" "256x256" "128x128" "64x64" "512x512" "1024x1024") || continue
         rmbg=()
         if [[ "$style" =~ ^(icon|sprite|pixel)$ ]] && gum confirm "Remove solid background (transparent PNG)?"; then
           rmbg=(--remove-bg)
@@ -442,7 +453,7 @@ interactive_menu() {
         pause_page "Local AI Studio"
         ;;
       3D*)
-        act3d=$(gum choose --header "3D Printable workflow:" \
+        act3d=$(ui_choose "3D Printable workflow:" \
           "Text -> 3D printable STL (Z-Image + Hunyuan3D / TRELLIS.2)" \
           "Image -> 3D printable STL (Hunyuan3D / TRELLIS.2)" \
           "Parametric functional part (OpenSCAD + local LLM)" \
@@ -453,7 +464,7 @@ interactive_menu() {
           Text*)
             prompt=$(gum input --width 80 --placeholder "e.g. cute low-poly dragon figurine" --prompt "Object: ") || continue
             [ -z "$prompt" ] && continue
-            eng=$(gum choose --header "3D Engine:" "hunyuan" "trellis2") || continue
+            eng=$(ui_choose "3D Engine:" "hunyuan" "trellis2") || continue
             hmm=$(gum input --width 20 --value "80" --prompt "Height (mm): ") || continue
             open_flag=()
             gum confirm "Open finished STL in slicer?" && open_flag=(--open)
@@ -462,7 +473,7 @@ interactive_menu() {
           Image*)
             img=$(gum input --width 80 --placeholder "/path/to/image.png" --prompt "Image: ") || continue
             [ -z "$img" ] && continue
-            eng=$(gum choose --header "3D Engine:" "hunyuan" "trellis2") || continue
+            eng=$(ui_choose "3D Engine:" "hunyuan" "trellis2") || continue
             hmm=$(gum input --width 20 --value "80" --prompt "Height (mm): ") || continue
             open_flag=()
             gum confirm "Open finished STL in slicer?" && open_flag=(--open)
@@ -499,7 +510,7 @@ interactive_menu() {
         run_show env STUDIO_NO_PROMPT=1 "$CLI" models recommend || true
         echo ""
         while true; do
-          mact=$(gum choose --header "Model setup action:" \
+          mact=$(ui_choose "Model setup action:" \
             "Preview setup plan (--dry-run)" \
             "Download & integrate all recommended models" \
             "Download & integrate one role (agent / code / fast)" \
@@ -511,7 +522,7 @@ interactive_menu() {
             Preview*) run_show "$CLI" models setup --role all --dry-run || true ;;
             Download*all*) run_show "$CLI" models setup --role all || true ;;
             Download*one*)
-              rchoice=$(gum choose --header "Role to install:" "agent" "code" "fast" "heavy") || continue
+              rchoice=$(ui_choose "Role to install:" "agent" "code" "fast" "heavy") || continue
               run_show "$CLI" models setup --role "$rchoice" || true
               ;;
             *Hugging\ Face\ models\ for\ my\ hardware*)
@@ -527,7 +538,7 @@ interactive_menu() {
               "$CLI" model list || true
               wire_model=$(gum input --header "Model id to wire into agents:" --placeholder "e.g. qwen3-14b") || continue
               if [ -n "$wire_model" ]; then
-                wire_agent=$(gum choose --header "Wire into which agent?" "all" "hermes" "pi") || continue
+                wire_agent=$(ui_choose "Wire into which agent?" "all" "hermes" "pi") || continue
                 "$CLI" agents use "$wire_model" --agent "${wire_agent:-all}" || true
               fi
               ;;
@@ -538,7 +549,7 @@ interactive_menu() {
       6.*)
         run_show "$CLI" model list || true
         echo ""
-        sact=$(gum choose --header "Switch coding model:" \
+        sact=$(ui_choose "Switch coding model:" \
           "Use 'agent' role" \
           "Use 'code' role" \
           "Use 'fast' role" \
@@ -578,7 +589,7 @@ interactive_menu() {
         pause_page "Local AI Studio"
         ;;
       11.*)
-        act=$(gum choose --header "VRAM action:" "Free VRAM (keep ComfyUI open)" "Stop ComfyUI completely") || continue
+        act=$(ui_choose "VRAM action:" "Free VRAM (keep ComfyUI open)" "Stop ComfyUI completely") || continue
         if [[ "$act" == Free* ]]; then run_show "$CLI" free; else run_show "$CLI" stop; fi
         pause_page "Local AI Studio"
         ;;

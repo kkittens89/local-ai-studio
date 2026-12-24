@@ -516,6 +516,7 @@ def _print_recommendation(rec: dict[str, Any]) -> None:
         drive_parts = [f"{d['mount']} ({d['free_gb']} GB free)" for d in drives]
         print(f"Storage:  {', '.join(drive_parts)}")
     print(f"Suggested model folder: {hw['suggested_storage_dir']}")
+    print(free_disk_text(Path(hw["suggested_storage_dir"])))
     print()
     print(f"Matched Tier: {tier['label']}")
     print(f"  {tier['summary']}")
@@ -524,9 +525,11 @@ def _print_recommendation(rec: dict[str, Any]) -> None:
     print()
     print("Recommended Coding LLMs:")
     for role, m in rec["recommendations"].items():
-        status = "INSTALLED" if m["installed"] else f"download {m['size_gb']:.2f} GB"
+        size_txt = f"{float(m['size_gb']):.2f} GB"
+        left = "0 GB left to download" if m["installed"] else f"{size_txt} left to download"
+        status = f"size {size_txt} | " + (("INSTALLED" if m["installed"] else "not downloaded") + f" | {left}")
         if m.get("installed_status"):
-            status = m["installed_status"] + ("" if m["installed"] else f" - download {m['size_gb']:.2f} GB")
+            status = f"size {size_txt} | {m['installed_status']} | {left}"
         think = f"thinking={m['default_thinking']}"
         print(f"  [{role:<5}] {m['name']}  ({status})")
         print(
@@ -640,8 +643,67 @@ def _hf_fetch(args: argparse.Namespace, query: str | None, show_all: bool, limit
     data["hardware"]["gpu_name"] = None if (hw["gpu"].get("override") or args.vram_gb is not None) else hw["gpu"].get("name")
     local = _local_models_cached(hw, refresh=True)
     installed_models.annotate(data.get("results") or [], local)
+    for r in data.get("results") or []:
+        annotate_variants(r, local)
     data["error"] = error
     return data
+
+
+def annotate_variants(r: dict[str, Any], local: dict[str, Any]) -> None:
+    """Per-quant INSTALLED / LOADED badges for every variant of a result row."""
+    for v in r.get("variants") or []:
+        try:
+            info = installed_models.match_model(local, r.get("repo"), v.get("quant"), v.get("file"))
+        except Exception:
+            continue
+        exact = info.get("installed_match") == "exact"
+        v["installed"] = bool(exact)
+        v["loaded"] = bool(exact and info.get("loaded"))
+        v["installed_status"] = ("LOADED" if v["loaded"] else "INSTALLED") if exact else ""
+
+
+def model_storage_dir() -> Path:
+    """Folder LM Studio downloads GGUF models into."""
+    try:
+        d = get_lmstudio_models_dir()
+        if d:
+            return Path(d)
+    except Exception:
+        pass
+    return HOME / ".lmstudio/models"
+
+
+def free_disk_text(path: Path | None = None) -> str:
+    path = Path(path) if path else model_storage_dir()
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        free = shutil.disk_usage(probe).free
+    except OSError:
+        return f"Free disk: unknown on {display_path(path)}"
+    return f"Free disk: {free / 1e9:.1f} GB on {display_path(path)}"
+
+
+def display_path(path: Path) -> str:
+    s = str(path)
+    home = str(HOME)
+    return "~" + s[len(home):] if s == home or s.startswith(home + "/") else s
+
+
+def variant_label(v: dict[str, Any]) -> str:
+    size = f"{v['size_gb']:.2f} GB" + ("~" if v.get("size_source") == "est" else "")
+    files = f" ({v['shards']} files)" if (v.get("shards") or 1) > 1 else ""
+    name = v.get("quant") or "?"
+    if name == "?" and v.get("file"):
+        name = f"? {Path(str(v['file'])).name}"
+    tags = []
+    if v.get("recommended"):
+        tags.append("RECOMMENDED")
+    tags.append(v.get("fit") or "")
+    if v.get("installed_status"):
+        tags.append(v["installed_status"])
+    return f"{name:<11} {size:>9}{files}  needs ~{v.get('need_gb', 0):.1f} GB  " + "  ".join(t for t in tags if t)
 
 
 def _run_hf(args: argparse.Namespace, interactive: bool = False) -> None:
@@ -681,7 +743,9 @@ def _run_hf(args: argparse.Namespace, interactive: bool = False) -> None:
 def _row_label(i: int, r: dict[str, Any]) -> str:
     size = f"{r['size_gb']:.2f} GB" + ("~" if r.get("size_source") == "est" else "")
     own = f"  {r['installed_badge']}" if r.get("installed_status") else ""
-    return f"{r['repo']}  [{r.get('best_quant') or '?'}, {size}, {r['fit']}]{own}"
+    n = r.get("variant_count") or 0
+    extra = f"  {n} quants" if n > 1 else ""
+    return f"{r['repo']}  [{r.get('best_quant') or '?'}, {size}, {r['fit']}]{extra}{own}"
 
 
 def _hf_detail_lines(r: dict[str, Any]) -> list[str]:
@@ -759,57 +823,110 @@ def wire_model_interactive(model_id: str, ctx: int | None = None) -> None:
         tui.page(buf.getvalue().splitlines(), title=f"Wire '{model_id}' - done")
 
 
+def _variant_command(r: dict[str, Any], v: dict[str, Any] | None) -> str:
+    if v is None:
+        return r["lms_command"]
+    return hf_search.lms_hint(r["repo"], v.get("quant"), v.get("file"))
+
+
+def _download_variant(r: dict[str, Any], v: dict[str, Any] | None) -> str:
+    """Confirm (with size + free disk) and download one quant. Returns 'done' or 'cancel'."""
+    lms = find_lms_bin()
+    cmd = _variant_command(r, v)
+    if not lms:
+        tui.page(["LM Studio CLI ('lms') not found.", f"Download manually: {cmd}"], title="Download")
+        return "cancel"
+    quant = (v or {}).get("quant") or r.get("best_quant") or "?"
+    size = (v or {}).get("size_gb", r.get("size_gb", 0.0))
+    est = "~" if (v or r).get("size_source") == "est" else ""
+    shards = (v or {}).get("shards") or r.get("shards") or 1
+    files = f" ({shards} files)" if shards > 1 else ""
+    msg = f"Download {r['repo']} [{quant}] - {size:.2f} GB{est}{files}? {free_disk_text()}"
+    owned = bool((v or r).get("installed"))
+    if owned:
+        msg = f"{r['repo']} [{quant}] is already installed. Download another copy anyway? {size:.2f} GB{files}. {free_disk_text()}"
+    elif v is None and r.get("have_other_quant") or (v is not None and r.get("installed_status") and not owned):
+        msg = (f"You already have this model ({r.get('installed_status')}). "
+               f"Download {r['repo']} [{quant}] - {size:.2f} GB{est}{files} anyway? {free_disk_text()}")
+    if not tui.confirm(msg, default=False):
+        return "cancel"
+    subprocess.run([lms, *hf_search.lms_args(r["repo"], quant, (v or {}).get("file") or r.get("file"))], check=False)
+    _LOCAL_CACHE.pop("data", None)
+    tui.ask("Press Enter to continue...")
+    return "done"
+
+
 def _hf_detail(r: dict[str, Any]) -> str:
-    """Detail screen. Returns 'back' or 'quit'."""
+    """Model detail + quant picker. Returns 'back' or 'quit'."""
+    variants = list(r.get("variants") or [])
+    start = 0
     while True:
-        lines = _hf_detail_lines(r)
-        owned = bool(r.get("installed"))
-        keys: dict[str, str] = {"w": "wire"}
-        if owned:
-            lines += ["", "You already have this model on disk - no need to download it again.",
-                      "  [u] load it in LM Studio    [w] wire into agents    [x] download anyway (another quant)",
-                      "  [b/Esc] back"]
-            keys["u"] = "load"
-            keys["x"] = "download"
-            hints = "[u] load  [w] wire into agents  [x] download anyway  [b/Esc] back  [?] help"
+        hw_note = free_disk_text()
+        header = [
+            r["repo"],
+            f"  URL: {r['url']}",
+            f"  Params: {r.get('params_label', '?')} | context {hf_search.human_ctx(r.get('context_length'))}",
+            f"  {hw_note}",
+        ]
+        if r.get("installed_status"):
+            header.append(f"  On disk: {r['installed_status']}  ({', '.join(r.get('installed_files') or [])})")
+            if r.get("local_model_keys"):
+                header.append(f"  LM Studio: {', '.join(r['local_model_keys'])}")
         else:
-            if r.get("have_other_quant"):
-                lines += ["", f"You already have this model in another quant ({', '.join(r.get('installed_quants') or [])})."]
-            lines += ["", "  [d] download with LM Studio    [w] wire into agents    [b/Esc] back"]
-            keys["d"] = "download"
-            hints = "[d] download  [w] wire into agents  [b/Esc] back  [?] help  [j/k] scroll"
-        act = tui.page(lines, title="Model details", hints=hints, keys=keys)
-        if act in ("back", "quit"):
-            if act == "quit":
-                return "quit"
+            header.append("  On disk: not downloaded")
+        if r.get("installed"):
+            header.append("  You already have this model on disk - no need to download it again.")
+        elif r.get("have_other_quant"):
+            header.append(f"  You already have this model in another quant ({', '.join(r.get('installed_quants') or [])}).")
+        items: list[str] = []
+        actions: list[tuple[str, Any]] = []
+        for v in variants:
+            items.append(variant_label(v))
+            actions.append(("variant", v))
+        if not variants:
+            size = f"{r['size_gb']:.2f} GB" + ("~" if r.get("size_source") == "est" else "")
+            items.append(f"Download {r.get('best_quant') or '?'}  {size}  needs ~{r.get('est_vram_gb', 0):.1f} GB  {r['fit']}")
+            actions.append(("variant", None))
+        if r.get("installed_status") and _lms_key_for(r):
+            items.append(f"[u] Load {_lms_key_for(r)} in LM Studio")
+            actions.append(("load", None))
+        items.append("[w] Wire this model into agents (Hermes, pi, ...)")
+        actions.append(("wire", None))
+        items.append("[b] Back to results")
+        actions.append(("back", None))
+        if variants:
+            rec = next((v for v in variants if v.get("recommended")), variants[0])
+            header.append(
+                f"  {len(variants)} quantized version(s). Recommended: {rec['quant']} - download {rec['size_gb']:.2f} GB"
+                + (f" ({rec['shards']} files)" if (rec.get("shards") or 1) > 1 else "")
+            )
+        header.append("  Pick a quant and press Enter to download it (asks for confirmation first).")
+        hints = "[↑/↓ j/k] move  [Enter] download / choose  [u] load  [w] wire  [b/Esc] back  [?] help  [q] quit"
+        action, idx = tui.choose(items, title="Model details - choose a quant", header=header, hints=hints,
+                                 keys={"u": "load", "w": "wire"}, start=start)
+        if action == "quit":
+            return "quit"
+        if action == "back":
             return "back"
-        if act == "load":
+        if action == "select":
+            start = idx
+            kind, v = actions[idx]
+        else:
+            kind, v = action, None
+        if kind == "back":
+            return "back"
+        if kind == "load":
             _load_local_model(r)
-        elif act == "wire":
+        elif kind == "wire":
             key = _lms_key_for(r)
             if not key:
                 tui.page(["This model is not in LM Studio yet.",
-                          "Download it first (lms get), then wire it into your agents.",
+                          "Download it first, then wire it into your agents.",
                           "", f"  {r['lms_command']}"], title="Wire into agents")
                 continue
-            ctx = r.get("context_length") if isinstance(r.get("context_length"), int) else None
             wire_model_interactive(key, None)
-        elif act == "download":
-            lms = find_lms_bin()
-            if not lms:
-                tui.page(["LM Studio CLI ('lms') not found.", f"Download manually: {r['lms_command']}"], title="Download")
-                continue
-            msg = f"Download {r['repo']} with LM Studio now?"
-            if owned:
-                msg = f"{r['repo']} is already installed. Download another copy/quant anyway?"
-            elif r.get("have_other_quant"):
-                msg = (f"You already have this model in another quant ({', '.join(r.get('installed_quants') or [])}). "
-                       f"Download {r.get('best_quant') or 'this quant'} anyway?")
-            if tui.confirm(msg, default=False):
-                subprocess.run([lms, "get", r["url"], "--gguf"], check=False)
-                _LOCAL_CACHE.pop("data", None)
-                tui.ask("Press Enter to continue...")
-                return "back"
+        elif kind == "variant":
+            _download_variant(r, v)
 
 
 def _hf_browser(query: str | None, args: argparse.Namespace, initial: dict[str, Any] | None = None) -> None:
@@ -837,13 +954,64 @@ def _hf_browser(query: str | None, args: argparse.Namespace, initial: dict[str, 
         if data.get("hidden_too_big") and not show_all:
             header.append(f"{data['hidden_too_big']} model(s) too big for this hardware hidden ([a] shows them)")
         header.append("Yours: [INSTALLED] on disk  [LOADED] in memory  [HAVE <quant>] different quant on disk")
+        keys = {"/": "search", "s": "search", "h": "top", "a": "all", "i": "mine", "r": "refresh"}
+        if not rows:
+            # Empty state: explain why, and offer real recovery actions (never a fake model row).
+            hidden = int(data.get("hidden_too_big") or 0)
+            vram = float(hw.get("vram_gb", 0) or 0)
+            what = f'"{query}"' if query else "the top Hugging Face list"
+            if hidden > 0 and not show_all:
+                reason = (f"No models matched within your {vram:g} GB VRAM budget - "
+                          f"{hidden} larger model(s) matched {what} and are hidden.")
+            elif installed_only:
+                reason = f"No downloaded models matched {what}."
+            elif query:
+                reason = f'No GGUF models matched "{query}" on Hugging Face.'
+            else:
+                reason = "No GGUF models were found on Hugging Face for this hardware."
+            items = []
+            acts = []
+            if hidden > 0 and not show_all:
+                items.append("[a] Show all sizes (include too-big)")
+                acts.append("all")
+            if installed_only:
+                items.append("[i] Show all models (not just downloaded)")
+                acts.append("mine")
+            items += ["[s] Search again", "[h] Browse top Hugging Face models for my hardware", "[b] Back"]
+            acts += ["search", "top", "back"]
+            header = header + ["", reason, ""]
+            hints = "[↑/↓ j/k] move  [Enter] choose  [/] search  [b/Esc] back  [?] help  [q] quit"
+            action, idx = tui.choose(items, title=title, header=header, hints=hints, keys=keys)
+            if action == "select":
+                action = acts[idx]
+            if action in ("back", "quit"):
+                return
+            if action == "search":
+                q = tui.ask("Search Hugging Face for: ")
+                if q and q.strip():
+                    query = q.strip()
+                    data = None
+                continue
+            if action == "top":
+                query = None
+                installed_only = False
+                data = None
+                continue
+            if action == "all":
+                show_all = True
+                data = None
+                continue
+            if action == "mine":
+                installed_only = False
+                continue
+            if action == "refresh":
+                data = None
+            continue
         items = [_row_label(i, r) for i, r in enumerate(rows, 1)]
-        if not items:
-            items = ["(no matching models)"]
-        hints = "[Enter] details  [/] search  [h] top  [a] all  [i] mine  [b/Esc] back  [?] help  [q] quit"
+        hints = "[↑/↓ j/k] move  [Enter] details + quants  [/] search  [h] top  [a] all  [i] mine  [b/Esc] back  [?] help  [q] quit"
         action, idx = tui.choose(
             items, title=title, header=header, hints=hints,
-            keys={"/": "search", "s": "search", "h": "top", "a": "all", "i": "mine", "r": "refresh"},
+            keys=keys,
         )
         if action in ("back", "quit"):
             return

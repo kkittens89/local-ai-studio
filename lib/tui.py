@@ -456,6 +456,167 @@ def prompt_page(
         return None
 
 
+# ------------------------------------------------------------- main menu nav
+_BOX_SPLIT_RE = re.compile(r"[\u2500-\u257f]")
+
+
+def _menu_selectable(body: list[str], items: list[str]) -> list[dict[str, Any]]:
+    """Locate main-menu items and side-panel project entries inside rendered menu lines.
+
+    Returns entries {line, start, end, value} in navigation order: main items first,
+    then side-panel projects (Enter resumes) and the panel shortcut rows.
+    """
+    main: list[dict[str, Any]] = []
+    used: set[int] = set()
+    for item in items:
+        item = item.strip()
+        if not item:
+            continue
+        for li, ln in enumerate(body):
+            if li in used:
+                continue
+            left = _BOX_SPLIT_RE.split(ln, 1)[0]
+            if item == "Quit" or item.startswith("R. "):
+                hit = left.strip() == item or left.strip().startswith(item)
+            else:
+                hit = left.strip() == item
+            if hit:
+                start = ln.index(left.strip()[:1]) if left.strip() else 0
+                main.append({"line": li, "start": start, "end": start + len(left.rstrip()) - start + 1,
+                             "value": item.split(".", 1)[0].strip() if item != "Quit" else "q"})
+                used.add(li)
+                break
+    side: list[dict[str, Any]] = []
+    for li, ln in enumerate(body):
+        pos = ln.find("\u2502")
+        if pos < 0:
+            continue
+        inner = ln[pos + 1:]
+        m = re.match(r"\s*(\d+)\.\s+\S", inner)
+        if m:
+            side.append({"line": li, "start": pos, "end": len(ln), "value": "r" + m.group(1)})
+            continue
+        m = re.match(r"\s*(R|p)\s{2,}\S", inner)
+        if m:
+            side.append({"line": li, "start": pos, "end": len(ln), "value": m.group(1)})
+    return main + side
+
+
+def _highlight(line: str, start: int, end: int) -> str:
+    end = min(len(line), max(start, end))
+    seg = line[start:end]
+    return line[:start] + "\x1b[7m> " + seg[2:] if seg.startswith("  ") else line[:start] + "\x1b[7m" + seg + "\x1b[0m" + line[end:]
+
+
+def menu_page(
+    lines: list[str] | str,
+    items: list[str],
+    prompt: str = "Choice: ",
+    title: str = "Local AI Studio",
+    hints: str = "[\u2191/\u2193] move  [Enter] select  [PgUp/PgDn] scroll  type a shortcut (1-12, 3d, R, r1, o1, p)  [?] help  [q] quit",
+) -> str | None:
+    """Main menu with a visible highlight cursor plus typed shortcuts.
+
+    Returns the chosen value (menu number like '5', '3D', 'R', 'q', or side-panel
+    action like 'r1'), the typed text, '' on empty Enter with nothing selectable,
+    or None on EOF. Non-TTY: prints plainly and reads a line.
+    """
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    body = [ln.rstrip("\n") for ln in lines]
+    if not interactive_enabled():
+        for ln in body:
+            print(ln)
+        try:
+            return input(prompt)
+        except EOFError:
+            return None
+    entries = _menu_selectable(body, items)
+    cur = 0
+    buf = ""
+    offset = 0
+    try:
+        with RawTerminal() as term, Screen() as screen:
+            while True:
+                cols, rows = term_size()
+                view = max(1, rows - 3)
+                if entries:
+                    cl = entries[cur]["line"]
+                    if cl < offset:
+                        offset = cl
+                    elif cl >= offset + view:
+                        offset = cl - view + 1
+                offset = clamp_offset(offset, len(body), view)
+                shown = list(body)
+                if entries:
+                    e = entries[cur]
+                    ln = shown[e["line"]]
+                    start, end = e["start"], min(len(ln), e["end"])
+                    if start >= 2 and ln[start - 2:start] == "  ":
+                        start -= 2
+                    seg = ln[start:end]
+                    if seg.startswith("  ") and not seg.lstrip().startswith("\u2502"):
+                        painted = "\x1b[7m> " + seg[2:] + "\x1b[0m"
+                    elif seg.startswith("\u2502 "):
+                        painted = "\u2502\x1b[7m> " + seg[2:] + "\x1b[0m" + ("\x1b[0m" if ln[end:].startswith("\u2502") else "")
+                    else:
+                        painted = "\x1b[7m" + seg + "\x1b[0m"
+                    shown[e["line"]] = ln[:start] + painted + ln[end:]
+                sel = ""
+                if entries and not buf:
+                    v = entries[cur]["value"]
+                    sel = f"  selected: {v}"
+                input_line = "\x1b[1m" + prompt + "\x1b[0m" + buf + "\x1b[7m \x1b[0m" + sel
+                offset, view = _render(screen, title, shown, offset, _footer(offset, len(body), view, hints), [input_line])
+                key = read_key()
+                if key in ("ctrl-c", "eof"):
+                    return None
+                if key == "enter":
+                    if buf:
+                        return buf
+                    if entries:
+                        return entries[cur]["value"]
+                    return ""
+                if key == "backspace":
+                    buf = buf[:-1]
+                    continue
+                if key == "?" and not buf:
+                    _help_view(term, screen)
+                    continue
+                if not buf and key == "q":
+                    return "q"
+                if key == "esc":
+                    buf = ""
+                    continue
+                if entries and key in ("up", "down", "pgup", "pgdn", "home", "end") or (entries and not buf and key in ("k", "j")):
+                    n = len(entries)
+                    if key in ("up", "k"):
+                        cur = (cur - 1) % n
+                    elif key in ("down", "j"):
+                        cur = (cur + 1) % n
+                    elif key == "pgup":
+                        cur = max(0, cur - max(1, view - 1))
+                    elif key == "pgdn":
+                        cur = min(n - 1, cur + max(1, view - 1))
+                    elif key == "home":
+                        cur = 0
+                    elif key == "end":
+                        cur = n - 1
+                    continue
+                if not entries:
+                    new = scroll_key(key, offset, len(body), view)
+                    if new is not None:
+                        offset = new
+                        continue
+                if key == "ctrl-u":
+                    buf = ""
+                    continue
+                if len(key) == 1 and key.isprintable():
+                    buf += key
+    except KeyboardInterrupt:
+        return None
+
+
 def choose(
     items: list[str],
     title: str = "Select",
@@ -516,9 +677,9 @@ def choose(
                     _help_view(term, screen)
                     continue
                 if key in ("up", "k"):
-                    cur = max(0, cur - 1)
+                    cur = (cur - 1) % len(items) if items else 0
                 elif key in ("down", "j"):
-                    cur = min(max(0, len(items) - 1), cur + 1)
+                    cur = (cur + 1) % len(items) if items else 0
                 elif key in ("pgup", "u", "ctrl-u"):
                     cur = max(0, cur - max(1, view - 1))
                 elif key in ("pgdn", "d", "ctrl-d", "space"):
@@ -604,11 +765,30 @@ def main(argv: list[str] | None = None) -> int:
     pp = sub.add_parser("prompt", help="Show stdin in a scrollable page and read a typed choice")
     pp.add_argument("--title", default="Local AI Studio")
     pp.add_argument("--prompt", default="Choice: ")
+    pm = sub.add_parser("menu", help="Main menu with arrow-key highlight; items listed on stdin after a line '@@ITEMS@@'")
+    pm.add_argument("--title", default="Local AI Studio")
+    pm.add_argument("--prompt", default="Choice: ")
+    pc = sub.add_parser("choose", help="Arrow-key list chooser; items one per line on stdin")
+    pc.add_argument("--title", default="Select")
     a = ap.parse_args(argv)
     text = sys.stdin.read()
     if a.cmd == "page":
         action = page(text, title=a.title, start_at_end=a.end)
         return 0 if action != "quit" else 3
+    if a.cmd == "choose":
+        items = [ln for ln in text.splitlines() if ln.strip()]
+        action, idx = choose(items, title=a.title)
+        if action == "select" and 0 <= idx < len(items):
+            print(items[idx])
+            return 0
+        return 1
+    if a.cmd == "menu":
+        body, _, item_text = text.partition("\n@@ITEMS@@\n")
+        ans = menu_page(body, item_text.splitlines(), prompt=a.prompt, title=a.title)
+        if ans is None:
+            return 1
+        print(ans)
+        return 0
     ans = prompt_page(text, prompt=a.prompt, title=a.title)
     if ans is None:
         return 1

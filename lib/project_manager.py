@@ -776,10 +776,64 @@ def print_table(projects: list[dict]) -> None:
         print("tmux is not installed: pi runs in this window and closing it stops the turn (pi -c keeps history).")
 
 
+def interactive_projects(projects: list[dict]) -> int:
+    """Arrow-key project picker: choose a project, then resume / open / back."""
+    import io
+    import contextlib
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import tui
+    except Exception:
+        print_table(projects)
+        return 0
+    while True:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            print_table(projects)
+        header = buf.getvalue().rstrip(chr(10)).splitlines()
+        if not projects:
+            tui.page(header, title="Projects")
+            return 0
+        items = []
+        for pr in projects:
+            prog = f"  {pr['plan_progress']}" if pr.get("plan_progress") else ""
+            items.append(f"{pr['name']}  {pr['engine']}  {pr['status']}{prog}  {pr['last_active_rel']}")
+        items.append("[b] Back")
+        action, idx = tui.choose(items, title="Projects", header=header,
+                                 hints="[up/down j/k] move  [Enter] choose project  [b/Esc] back  [?] help  [q] quit")
+        if action != "select" or idx >= len(projects):
+            return 0
+        pr = projects[idx]
+        acts = [f"Resume {pr['name']} (pi)", f"Open {pr['name']} in " + ("Godot" if pr["engine"] == "Godot" else "folder"), "[b] Back to projects"]
+        a2, i2 = tui.choose(acts, title=f"Project: {pr['name']}")
+        if a2 != "select":
+            continue
+        if i2 == 0:
+            return launch(pr_target(pr), no_tmux=False, force=False, dry_run=False)
+        if i2 == 1:
+            cmd_open(argparse.Namespace(name=str(pr["number"]), folder=False, dry_run=False))
+            continue
+    return 0
+
+
+def pr_target(pr: dict) -> dict:
+    return pr
+
+
 def cmd_list(a) -> int:
     projects = list_projects()
     if a.json:
         print(json.dumps({"tmux": tmux_bin() is not None, "projects": projects}, indent=2))
+    elif not getattr(a, "no_interactive", False) and not os.environ.get("STUDIO_NO_TUI") and sys.stdin.isatty():
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import tui
+            interactive = tui.interactive_enabled()
+        except Exception:
+            interactive = False
+        if interactive:
+            return interactive_projects(projects)
+        print_table(projects)
     else:
         print_table(projects)
     return 0
