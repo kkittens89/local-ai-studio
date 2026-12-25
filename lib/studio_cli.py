@@ -409,12 +409,20 @@ def cmd_video(args):
             for key, ctx in reload_models:
                 if not args.quiet:
                     print(f"Reloading LM Studio model ({key}, ctx {ctx})...", file=sys.stderr)
-                subprocess.run(
-                    [lms_bin, "load", key, "--context-length", ctx, "--yes"],
-                    check=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                try:
+                    import tui as _tui
+                    _tui.run_with_progress(
+                        [lms_bin, "load", key, "--context-length", ctx, "--yes"],
+                        f"Reloading {key}",
+                        success=f"✓ Loaded {key} in {{elapsed}}s",
+                    )
+                except Exception:
+                    subprocess.run(
+                        [lms_bin, "load", key, "--context-length", ctx, "--yes"],
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
 
     if args.json:
         print(json.dumps({"path": str(saved), "width": w, "height": h, "frames": frames, "fps": args.fps, "seed": seed, "seconds": elapsed}))
@@ -466,7 +474,7 @@ def cmd_status(_args):
         summary = ", ".join(f"{r}={info['model_id']}" for r, info in routing.items())
         print(f"Routing:    {summary}")
     else:
-        print("Routing:    not configured (run 'studio models recommend')")
+        print("Routing:    not configured (set roles in 5. Recommend & set up models)")
 
 
 def cmd_comfy(args):

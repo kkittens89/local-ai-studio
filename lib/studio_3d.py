@@ -159,7 +159,7 @@ def _generate_scad_via_llm(prompt: str, cli_mod, model_id: str | None = None) ->
             chosen = loaded[0]
         else:
             raise RuntimeError(
-                "No model loaded in LM Studio on :1234. Load a coding model (e.g. 'studio model use code') "
+                "No model loaded in LM Studio on :1234. Load a coding model from 6. Switch coding model "
                 "or pass '--scad file.scad' to compile an existing OpenSCAD file offline."
             )
 

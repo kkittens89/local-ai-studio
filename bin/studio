@@ -175,7 +175,7 @@ PROJ
         choices=$("$CLI" _helper game-choices 2>/dev/null || true)
         if [ -n "$choices" ]; then
           local picked
-          picked=$(printf '%s\nKeep currently loaded model\n' "$choices" | gum choose --header "Pick coding model for pi:") || picked="Keep currently loaded model"
+          picked=$(printf '%s\nKeep currently loaded model\n' "$choices" | { if tui_available; then python3 "$TUI" choose --title "Pick coding model for pi:"; else gum choose --header "Pick coding model for pi:"; fi; }) || picked="Keep currently loaded model"
           if [[ "$picked" == Keep* ]]; then
             model_spec="keep"
           else
@@ -271,11 +271,11 @@ for i, r in enumerate(d.get("results") or [], 1):
         echo "URL:      $url"
         echo "Download: lms get $url --gguf"
         if command -v lms >/dev/null 2>&1 || [ -x "$HOME/.lmstudio/bin/lms" ]; then
-          if gum confirm "Download $repo with LM Studio now?"; then
+          if ui_confirm "Download $repo with LM Studio now?"; then
             if command -v lms >/dev/null 2>&1; then
-              lms get "$url" --gguf || true
+              python3 "$TUI" progress --label "Downloading $repo" --success "✓ Downloaded $repo in {elapsed}s" -- lms get "$url" --gguf || true
             else
-              "$HOME/.lmstudio/bin/lms" get "$url" --gguf || true
+              python3 "$TUI" progress --label "Downloading $repo" --success "✓ Downloaded $repo in {elapsed}s" -- "$HOME/.lmstudio/bin/lms" get "$url" --gguf || true
             fi
           fi
         fi
@@ -298,6 +298,7 @@ LAST_OUTPUT=""
 pause_page() {
   local title="${1:-Local AI Studio}"
   if tui_available && [ -n "$LAST_OUTPUT" ] && [ -f "$LAST_OUTPUT" ]; then
+    python3 "$TUI" collapse < "$LAST_OUTPUT" > "$LAST_OUTPUT.clean" 2>/dev/null && mv "$LAST_OUTPUT.clean" "$LAST_OUTPUT"
     python3 "$TUI" page --title "$title" < "$LAST_OUTPUT" || true
   elif tui_available; then
     printf 'Press Enter, b, or Esc to return to the menu.\n' | python3 "$TUI" page --title "$title" || true
@@ -328,6 +329,16 @@ ui_choose() {
     printf '%s\n' "$@" | python3 "$TUI" choose --title "$header"
   else
     gum choose --header "$header" "$@"
+  fi
+}
+
+
+ui_confirm() {
+  local question="$1"
+  if tui_available; then
+    python3 "$TUI" confirm "$question"
+  else
+    gum confirm "$question"
   fi
 }
 
@@ -424,7 +435,7 @@ interactive_menu() {
       2.*)
         img=""
         if [ -d "$HOME/AI-Studio/images" ] && [ -n "$(ls -A "$HOME/AI-Studio/images" 2>/dev/null)" ]; then
-          img=$(ls -t "$HOME/AI-Studio/images"/*.{png,jpg,jpeg,webp} 2>/dev/null | gum filter --placeholder "Pick a starting image..." || true)
+          img=$(ls -t "$HOME/AI-Studio/images"/*.{png,jpg,jpeg,webp} 2>/dev/null | { if tui_available; then python3 "$TUI" choose --title "Pick a starting image:"; else gum filter --placeholder "Pick a starting image..."; fi; } || true)
         fi
         [ -z "$img" ] && img=$(gum input --width 80 --placeholder "/path/to/image.png" --prompt "Image path: ") || true
         [ -z "$img" ] && continue
@@ -434,7 +445,7 @@ interactive_menu() {
         frames="${frames%% *}"
         size=$(ui_choose "Resolution:" "832x480" "640x368" "480x832" "640x640") || continue
         unload_flag=()
-        if gum confirm "Temporarily unload LM Studio during video render for extra VRAM? (auto-reloads after)"; then
+        if ui_confirm "Temporarily unload LM Studio during video render for extra VRAM? (auto-reloads after)"; then
           unload_flag=(--unload-llm)
         fi
         run_show "$CLI" video "$img" "$prompt" --frames "$frames" --size "$size" "${unload_flag[@]}" || true
@@ -446,7 +457,7 @@ interactive_menu() {
         [ -z "$prompt" ] && continue
         size=$(ui_choose "Output size:" "256x256" "128x128" "64x64" "512x512" "1024x1024") || continue
         rmbg=()
-        if [[ "$style" =~ ^(icon|sprite|pixel)$ ]] && gum confirm "Remove solid background (transparent PNG)?"; then
+        if [[ "$style" =~ ^(icon|sprite|pixel)$ ]] && ui_confirm "Remove solid background (transparent PNG)?"; then
           rmbg=(--remove-bg)
         fi
         run_show "$CLI" asset "$prompt" --style "$style" --size "$size" "${rmbg[@]}" || true
@@ -467,7 +478,7 @@ interactive_menu() {
             eng=$(ui_choose "3D Engine:" "hunyuan" "trellis2") || continue
             hmm=$(gum input --width 20 --value "80" --prompt "Height (mm): ") || continue
             open_flag=()
-            gum confirm "Open finished STL in slicer?" && open_flag=(--open)
+            ui_confirm "Open finished STL in slicer?" && open_flag=(--open)
             run_show "$CLI" 3d text "$prompt" --engine "$eng" --height-mm "${hmm:-80}" "${open_flag[@]}" || true
             ;;
           Image*)
@@ -476,14 +487,14 @@ interactive_menu() {
             eng=$(ui_choose "3D Engine:" "hunyuan" "trellis2") || continue
             hmm=$(gum input --width 20 --value "80" --prompt "Height (mm): ") || continue
             open_flag=()
-            gum confirm "Open finished STL in slicer?" && open_flag=(--open)
+            ui_confirm "Open finished STL in slicer?" && open_flag=(--open)
             run_show "$CLI" 3d image "$img" --engine "$eng" --height-mm "${hmm:-80}" "${open_flag[@]}" || true
             ;;
           Parametric*)
             prompt=$(gum input --width 80 --placeholder "e.g. 60x40x30mm cable organizer box with 2.5mm walls" --prompt "Part: ") || continue
             [ -z "$prompt" ] && continue
             open_flag=()
-            gum confirm "Open finished STL in slicer?" && open_flag=(--open)
+            ui_confirm "Open finished STL in slicer?" && open_flag=(--open)
             run_show "$CLI" 3d cad "$prompt" "${open_flag[@]}" || true
             ;;
           Repair*)
@@ -493,7 +504,7 @@ interactive_menu() {
             h_flag=()
             [ -n "$hmm" ] && h_flag=(--height-mm "$hmm")
             open_flag=()
-            gum confirm "Open repaired STL in slicer?" && open_flag=(--open)
+            ui_confirm "Open repaired STL in slicer?" && open_flag=(--open)
             run_show "$CLI" 3d repair "$mf" "${h_flag[@]}" "${open_flag[@]}" || true
             ;;
           3D*)
@@ -535,11 +546,10 @@ interactive_menu() {
               fi
               ;;
             *Wire*)
-              "$CLI" model list || true
-              wire_model=$(gum input --header "Model id to wire into agents:" --placeholder "e.g. qwen3-14b") || continue
-              if [ -n "$wire_model" ]; then
-                wire_agent=$(ui_choose "Wire into which agent?" "all" "hermes" "pi") || continue
-                "$CLI" agents use "$wire_model" --agent "${wire_agent:-all}" || true
+              if tui_available; then
+                "$CLI" model switcher || true
+              else
+                "$CLI" model list || true
               fi
               ;;
             *) break ;;
@@ -547,28 +557,11 @@ interactive_menu() {
         done
         ;;
       6.*)
-        run_show "$CLI" model list || true
-        echo ""
-        sact=$(ui_choose "Switch coding model:" \
-          "Use 'agent' role" \
-          "Use 'code' role" \
-          "Use 'fast' role" \
-          "Use 'heavy' role" \
-          "Auto-pick for a task" \
-          "Restore previous model" \
-          "Back to menu") || continue
-        case "$sact" in
-          *agent*) run_show "$CLI" model use agent || true ;;
-          *code*) run_show "$CLI" model use code || true ;;
-          *fast*) run_show "$CLI" model use fast || true ;;
-          *heavy*) run_show "$CLI" model use heavy || true ;;
-          Auto*)
-            task=$(gum input --width 80 --placeholder "e.g. godot rpg combat refactor" --prompt "Task: ") || continue
-            [ -n "$task" ] && run_show "$CLI" model auto "$task" || true
-            ;;
-          Restore*) run_show "$CLI" model restore || true ;;
-        esac
-        pause_page "Local AI Studio"
+        if tui_available; then
+          "$CLI" model switcher || true
+        else
+          run_show "$CLI" model list || true
+        fi
         ;;
       7.*)
         "$CLI" comfy open

@@ -143,7 +143,7 @@ studio models setup --role agent --dir /mnt/data/models -y # Non-interactive sin
 Switch models by role or task:
 
 ```bash
-studio model list                                  # Configured roles, active LLM, and lms ls
+studio model list                                  # Configured roles, active LLM, and installed models
 studio model current                               # Currently loaded LM Studio model
 studio model use agent                             # Load the 'agent' role model (--gpu max --parallel 1, safe ctx)
 studio model auto "godot rpg combat refactor"      # Auto-pick role for a task and load it
@@ -382,3 +382,13 @@ Right before each request to LM Studio (`before_provider_request`), the extensio
 - puts a short user `(resumed)` message first if the chat would start with an `assistant` message after the system prompt.
 
 If a request is already valid, it is sent unchanged, so LM Studio's prompt cache still works. Other providers (Anthropic, OpenAI, and so on) are never touched, nothing is printed in the `pi` screen, and session `.jsonl` files are never modified. Unit tests: `node pi-extensions/lmstudio-sanitize/tests/sanitize.test.mjs`. The extension loads the next time `pi` starts, or right away after `/reload`.
+
+### Switch coding model and clean progress
+
+Menu item **6. Switch coding model** opens an in-app Model Switcher and Agent Hub. It shows the model currently loaded in LM Studio, every detected agent (Hermes, pi, OpenCode, Claude Code, and generic OpenAI-compatible clients) with the model that agent is set to use, and an arrow-key list of local models with quant, size, a LOADED badge, and which agents use each model.
+
+Enter on a model offers Load, Reload, or Unload, Load + wire into agents, Wire only, and model details. **[w]** picks an agent first, then an installed model. If an agent's configured name does not match a local model, the picker says so and lists installed models. The app does not ask you to leave and run a command.
+
+If a role such as `agent` is not configured, `studio model use agent` resolves it to an installed recommendation when one matches. Otherwise it lists installed models instead of passing the role name to LM Studio.
+
+Model loads, unloads, and downloads use one rewritten progress line, for example `Loading devstral-small-2-24b-instruct-2512... [████████░░░░░░░░] 52%  (3.1s)`, and finish with `✓ Loaded <model> in X.Xs`. When output is not a terminal, only the start and the final result are printed.

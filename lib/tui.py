@@ -754,6 +754,197 @@ def ask(prompt: str) -> str | None:
         return None
 
 
+
+# ------------------------------------------------------- clean progress runner
+_PCT_RE = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%")
+_ANSI_STRIP_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[=>()][0-9A-Za-z]?")
+_SPIN_CHARS = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏|/\\-"
+
+
+def split_progress_segments(data: str) -> list[str]:
+    """Split raw process output on \r, \n and \r\n so progress redraws become segments."""
+    return [s for s in re.split(r"\r\n|\r|\n", data)]
+
+
+def parse_progress(segment: str) -> float | None:
+    """Return the percentage in a progress segment, or None."""
+    clean = _ANSI_STRIP_RE.sub("", segment)
+    m = _PCT_RE.search(clean)
+    if not m:
+        return None
+    try:
+        v = float(m.group(1))
+    except ValueError:
+        return None
+    return v if 0 <= v <= 100 else None
+
+
+def is_progress_segment(segment: str) -> bool:
+    clean = _ANSI_STRIP_RE.sub("", segment).strip()
+    if not clean:
+        return True
+    if parse_progress(clean) is not None:
+        return True
+    # spinner-only frames or bare spinner glyphs
+    if all(ch in _SPIN_CHARS or ch.isspace() for ch in clean):
+        return True
+    if re.match(r"^(loading|downloading)\b", clean, re.I) and len(clean) < 120 and not re.search(r"error|fail", clean, re.I):
+        return True
+    return False
+
+
+def progress_bar(pct: float | None, width: int = 16, tick: int = 0) -> str:
+    if pct is None:
+        pos = tick % width
+        return "[" + "░" * pos + "▓" + "░" * (width - pos - 1) + "]"
+    filled = int(round(width * pct / 100.0))
+    return "[" + "█" * filled + "░" * (width - filled) + "]"
+
+
+def render_progress_line(label: str, pct: float | None, elapsed: float, tick: int = 0) -> str:
+    if pct is None:
+        return f"{label}... {progress_bar(None, 16, tick)}  ({elapsed:.1f}s)"
+    return f"{label}... {progress_bar(pct)} {pct:.0f}%  ({elapsed:.1f}s)"
+
+
+def collapse_progress(text: str) -> str:
+    """Remove per-percent progress spam from captured output (for saved screens)."""
+    out: list[str] = []
+    for line in text.split("\n"):
+        segs = split_progress_segments(line)
+        kept = [s for s in segs if not is_progress_segment(s)]
+        if kept:
+            out.append(kept[-1] if len(segs) > 1 else line)
+        elif len(segs) == 1 and line.strip() == "":
+            out.append("")
+    return "\n".join(out)
+
+
+def run_with_progress(
+    cmd: list[str],
+    label: str,
+    success: str | None = None,
+    cwd: str | None = None,
+) -> tuple[int, list[str]]:
+    """Run a command, showing progress on ONE rewritten line instead of streaming percents.
+
+    Returns (returncode, non-progress output lines). On a TTY the progress line is
+    rewritten with \r\x1b[2K; otherwise only the start and final result are printed.
+    Ctrl-C terminates the child and restores the cursor.
+    """
+    import pty as _pty
+    import time as _time
+    import errno
+
+    tty_mode = False
+    try:
+        tty_mode = sys.stdout.isatty() and not os.environ.get("STUDIO_NO_TUI")
+    except Exception:
+        tty_mode = False
+    start = _time.monotonic()
+    if not tty_mode:
+        print(f"{label}...", flush=True)
+    pid, fd = _pty.fork()
+    if pid == 0:  # child
+        try:
+            if cwd:
+                os.chdir(cwd)
+            os.execvp(cmd[0], cmd)
+        except Exception:
+            os._exit(127)
+    buf = ""
+    lines: list[str] = []
+    pct: float | None = None
+    tick = 0
+    interrupted = False
+
+    def handle(seg: str) -> None:
+        nonlocal pct
+        p = parse_progress(seg)
+        if p is not None:
+            pct = p
+        if not is_progress_segment(seg):
+            clean = _ANSI_STRIP_RE.sub("", seg).rstrip()
+            if clean:
+                lines.append(clean)
+
+    def draw() -> None:
+        nonlocal tick
+        if tty_mode:
+            tick += 1
+            txt = render_progress_line(label, pct, _time.monotonic() - start, tick)
+            cols = term_size()[0] if _TTY_FD is not None or True else 100
+            sys.stdout.write("\r\x1b[2K\x1b[?25l" + clip(txt, cols - 1))
+            sys.stdout.flush()
+
+    try:
+        while True:
+            r, _, _ = select.select([fd], [], [], 0.1)
+            if r:
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError as e:
+                    if e.errno == errno.EIO:
+                        break
+                    raise
+                if not chunk:
+                    break
+                buf += chunk.decode("utf-8", errors="replace")
+                parts = re.split(r"(\r\n|\r|\n)", buf)
+                buf = parts[-1]
+                for seg in parts[:-1:2]:
+                    handle(seg)
+            draw()
+        if buf:
+            handle(buf)
+    except KeyboardInterrupt:
+        interrupted = True
+        try:
+            os.kill(pid, signal.SIGINT)
+        except OSError:
+            pass
+        deadline = _time.monotonic() + 3
+        while _time.monotonic() < deadline:
+            try:
+                wpid, _ = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                break
+            if wpid == pid:
+                break
+            _time.sleep(0.1)
+        else:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        if tty_mode:
+            sys.stdout.write("\r\x1b[2K\x1b[?25h")
+            sys.stdout.flush()
+    status = 1
+    try:
+        _, st = os.waitpid(pid, 0)
+        status = os.waitstatus_to_exitcode(st)
+    except ChildProcessError:
+        pass
+    elapsed = _time.monotonic() - start
+    if interrupted:
+        print(f"✗ {label} cancelled after {elapsed:.1f}s")
+        return 130, lines
+    if status == 0:
+        done = success or f"✓ {label} in {elapsed:.1f}s"
+        print(done.replace("{elapsed}", f"{elapsed:.1f}"))
+    else:
+        print(f"✗ {label} failed (exit {status}) after {elapsed:.1f}s")
+        tail = [ln for ln in lines if ln.strip()][-8:]
+        for ln in tail:
+            print("  " + ln)
+    return status, lines
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -770,7 +961,29 @@ def main(argv: list[str] | None = None) -> int:
     pm.add_argument("--prompt", default="Choice: ")
     pc = sub.add_parser("choose", help="Arrow-key list chooser; items one per line on stdin")
     pc.add_argument("--title", default="Select")
+    pc2 = sub.add_parser("confirm", help="Yes/no question; exit 0 for yes")
+    pc2.add_argument("question")
+    pc2.add_argument("--default-yes", action="store_true")
+    pcol = sub.add_parser("collapse", help="Drop per-percent progress lines from stdin")
+    ppr = sub.add_parser("progress", help="Run a command with a single-line progress display")
+    ppr.add_argument("--label", required=True)
+    ppr.add_argument("--success", default=None)
+    ppr.add_argument("prog_cmd", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
+    if a.cmd == "confirm":
+        return 0 if confirm(a.question, default=a.default_yes) else 1
+    if a.cmd == "collapse":
+        sys.stdout.write(collapse_progress(sys.stdin.read()))
+        return 0
+    if a.cmd == "progress":
+        cmd = list(a.prog_cmd)
+        if cmd and cmd[0] == "--":
+            cmd = cmd[1:]
+        if not cmd:
+            print("progress: missing command", file=sys.stderr)
+            return 2
+        rc, _ = run_with_progress(cmd, a.label, success=a.success)
+        return rc
     text = sys.stdin.read()
     if a.cmd == "page":
         action = page(text, title=a.title, start_at_end=a.end)

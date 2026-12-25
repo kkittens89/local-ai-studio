@@ -750,7 +750,7 @@ def menu_lines(items: list[str], title: str) -> list[str]:
 # ---------------------------------------------------------------- CLI
 def print_table(projects: list[dict]) -> None:
     if not projects:
-        print("No projects found. Create one with 'studio game <name>' or add one with 'studio project add <path>'.")
+        print("No projects found yet. Go back and choose 4. Make a game with AI to create one.")
         return
     name_w = max(7, max(len(p["name"]) for p in projects))
     any_plan = any(p.get("plan_progress") for p in projects)
@@ -790,9 +790,13 @@ def interactive_projects(projects: list[dict]) -> int:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             print_table(projects)
-        header = buf.getvalue().rstrip(chr(10)).splitlines()
+        header = [ln for ln in buf.getvalue().rstrip(chr(10)).splitlines() if not ln.startswith("Resume: studio ")]
         if not projects:
-            tui.page(header, title="Projects")
+            tui.choose(
+                ["[b] Back to menu"],
+                title="Projects",
+                header=["No projects yet.", "Go back and choose 4. Make a game with AI to create one."],
+            )
             return 0
         items = []
         for pr in projects:
@@ -842,7 +846,7 @@ def cmd_list(a) -> int:
 def cmd_resume(a) -> int:
     projects = list_projects()
     if not projects and not a.name:
-        print("No projects found yet. Start one with 'studio game <name>'.")
+        print("No projects found yet. Go back and choose 4. Make a game with AI to create one.")
         return 1
     target = None
     if a.name:

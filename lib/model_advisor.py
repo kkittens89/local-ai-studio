@@ -545,7 +545,7 @@ def _print_recommendation(rec: dict[str, Any]) -> None:
         f"Total set size: {rec['total_size_gb']:.2f} GB "
         f"({rec['missing_download_gb']:.2f} GB not yet downloaded)"
     )
-    print("Next step: studio models setup --role all --dry-run")
+    print("Next step: choose Download in 5. Recommend & set up models, or preview the setup plan.")
 
 
 def cmd_models_recommend(args: argparse.Namespace) -> None:
@@ -573,6 +573,21 @@ def _tui_ok() -> bool:
 
 def _recommend_hf_prompt(args: argparse.Namespace) -> None:
     while True:
+        if tui.interactive_enabled():
+            action, idx = tui.choose(
+                ["[h] Top Hugging Face models for my hardware", "[s] Search Hugging Face", "[b] Done"],
+                title="Hugging Face",
+                keys={"h": "hf", "s": "search"},
+            )
+            if action in ("back", "quit") or (action == "select" and idx == 2):
+                return
+            if action == "hf" or (action == "select" and idx == 0):
+                _hf_browser(None, args)
+            elif action == "search" or (action == "select" and idx == 1):
+                query = tui.ask("Search Hugging Face for: ")
+                if query and query.strip():
+                    _hf_browser(query.strip(), args)
+            continue
         try:
             choice = input("\nHugging Face: [h] top models for my hardware  [s] search  [Enter] done: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -781,9 +796,9 @@ def _load_local_model(r: dict[str, Any]) -> None:
     if not key or not lms:
         tui.page(["Could not find this model in LM Studio's model list."], title="Load model")
         return
-    if not tui.confirm(f"Load '{key}' in LM Studio now (lms load)?", default=False):
+    if not tui.confirm(f"Load '{key}' in LM Studio now?", default=False):
         return
-    subprocess.run([lms, "load", key, "--gpu", "max", "--yes"], check=False)
+    lms_progress([lms, "load", key, "--gpu", "max", "--yes"], f"Loading {key}", success=f"✓ Loaded {key} in {{elapsed}}s")
     tui.ask("Press Enter to continue...")
 
 
@@ -850,7 +865,9 @@ def _download_variant(r: dict[str, Any], v: dict[str, Any] | None) -> str:
                f"Download {r['repo']} [{quant}] - {size:.2f} GB{est}{files} anyway? {free_disk_text()}")
     if not tui.confirm(msg, default=False):
         return "cancel"
-    subprocess.run([lms, *hf_search.lms_args(r["repo"], quant, (v or {}).get("file") or r.get("file"))], check=False)
+    lms_progress([lms, *hf_search.lms_args(r["repo"], quant, (v or {}).get("file") or r.get("file"))],
+                 f"Downloading {r['repo']} [{quant}]",
+                 success=f"✓ Downloaded {r['repo']} [{quant}] in {{elapsed}}s")
     _LOCAL_CACHE.pop("data", None)
     tui.ask("Press Enter to continue...")
     return "done"
@@ -1067,12 +1084,12 @@ def _hf_pick_prompt(data: dict[str, Any]) -> None:
         if not lms:
             continue
         try:
-            ans = input("  Download it now with LM Studio (lms get)? [y/N]: ").strip().lower()
+            ans = "y" if tui.confirm("  Download it now with LM Studio?", default=False) else "n"
         except (EOFError, KeyboardInterrupt):
             print()
             return
         if ans in ("y", "yes"):
-            subprocess.run([lms, "get", r["url"], "--gguf"], check=False)
+            lms_progress([lms, "get", r["url"], "--gguf"], f"Downloading {r['repo']}", success=f"✓ Downloaded {r['repo']} in {{elapsed}}s")
 
 
 def cmd_models_hf(args: argparse.Namespace) -> None:
@@ -1100,7 +1117,9 @@ def _download_gguf(url: str, dest: Path) -> None:
     if not curl_bin:
         raise RuntimeError("curl is required for resumable model downloads.")
     print(f"Downloading {dest.name} -> {dest}")
-    subprocess.run([curl_bin, "-fSL", "-C", "-", "-o", str(part), url], check=True)
+    rc = lms_progress([curl_bin, "-fSL", "-C", "-", "-o", str(part), url], f"Downloading {dest.name}", success=f"✓ Downloaded {dest.name} in {{elapsed}}s")
+    if rc != 0:
+        raise RuntimeError(f"Download failed for {dest.name} (exit {rc})")
     if not _verify_gguf_header(part):
         part.unlink(missing_ok=True)
         raise RuntimeError(f"Downloaded file failed GGUF magic header verification: {dest.name}")
@@ -1380,6 +1399,15 @@ def _pick_storage_dir_interactive(hw: dict[str, Any]) -> Path:
         if cand not in options:
             options.append(cand)
 
+    if tui.interactive_enabled():
+        action, idx = tui.choose(options + ["Custom path...", "[b] Back"], title="Choose storage folder for GGUF models")
+        if action != "select" or idx == len(options) + 1:
+            return Path(suggested).expanduser()
+        if idx < len(options):
+            return Path(options[idx]).expanduser()
+        picked = tui.ask("Model folder: ") or ""
+        return Path(picked.strip() or suggested).expanduser()
+
     if shutil.which("gum"):
         try:
             picked = subprocess.check_output(
@@ -1538,7 +1566,7 @@ def cmd_models_setup(args: argparse.Namespace) -> None:
         return
 
     if not args.yes and sys.stdin.isatty():
-        confirm = input("\nProceed with download and integration? [y/N]: ").strip().lower()
+        confirm = "y" if tui.confirm("Proceed with download and integration?", default=False) else "n"
         if confirm not in ("y", "yes"):
             print("Cancelled.")
             return
@@ -1585,7 +1613,7 @@ def cmd_models_setup(args: argparse.Namespace) -> None:
         print(f"Updated {pi_settings_path}")
     else:
         print(f"pi compaction settings already up to date: {pi_settings_path}")
-    print("\nSetup complete. Try: studio model list")
+    print("\nSetup complete. Open 6. Switch coding model to load and wire a model.")
 
 
 def _load_routing_config() -> dict[str, Any]:
@@ -1646,6 +1674,48 @@ def _resolve_target_model(target: str, routing: dict[str, Any]) -> dict[str, Any
             out = dict(info)
             out["role"] = role
             return out
+    hit = installed_models.resolve_local_model(target)
+    if hit and hit.get("model_key"):
+        key = hit["model_key"]
+        return {
+            "role": "custom",
+            "model_id": key,
+            "lms_key": key,
+            "name": hit.get("display_name") or key,
+            "context_length": int(os.environ.get("STUDIO_LLM_CTX", "32768")),
+            "default_thinking": os.environ.get("STUDIO_PI_THINKING", "low"),
+            "reasoning": True,
+        }
+    if target.lower() in ("agent", "code", "fast", "heavy"):
+        try:
+            rec = build_recommendation()
+            info = (rec.get("recommendations") or {}).get(target.lower())
+        except Exception:
+            info = None
+        if info:
+            cand = info.get("id")
+            hit2 = installed_models.resolve_local_model(cand) if cand else None
+            if hit2 and hit2.get("model_key"):
+                key = hit2["model_key"]
+                return {
+                    "role": target.lower(),
+                    "model_id": key,
+                    "lms_key": key,
+                    "name": info.get("name") or key,
+                    "context_length": info.get("context_window") or int(os.environ.get("STUDIO_LLM_CTX", "32768")),
+                    "default_thinking": info.get("default_thinking") or "low",
+                    "reasoning": True,
+                }
+        return {
+            "role": target.lower(),
+            "model_id": target,
+            "lms_key": target,
+            "name": target,
+            "unresolved_role": True,
+            "context_length": int(os.environ.get("STUDIO_LLM_CTX", "32768")),
+            "default_thinking": "low",
+            "reasoning": True,
+        }
     return {
         "role": "custom",
         "model_id": target,
@@ -1712,6 +1782,18 @@ def _switch_to_model(target_info: dict[str, Any], dry_run: bool = False) -> None
             print(reload_reason + (" (dry-run)" if dry_run else "") + ".")
             break
 
+    missing = bool(target_info.get("unresolved_role")) or (
+        installed_models.resolve_local_model(want_key) is None
+        and installed_models.resolve_local_model(want_id) is None
+    )
+    if missing:
+        _missing_model_recovery(target_info, dry_run=dry_run)
+        return
+
+    hit = installed_models.resolve_local_model(want_key) or installed_models.resolve_local_model(want_id)
+    if hit and hit.get("model_key"):
+        want_key = hit["model_key"]
+
     if dry_run:
         verb = "reload" if reload_reason else "load"
         print(f"[dry-run] Would {verb} {want_key} (id={want_id}, --gpu max --context-length {ctx} --parallel {parallel})")
@@ -1741,24 +1823,364 @@ def _switch_to_model(target_info: dict[str, Any], dry_run: bool = False) -> None
         if prev_entries:
             state_path.write_text(json.dumps(prev_entries, indent=2) + "\n", encoding="utf-8")
             prev_saved = True
-        subprocess.run([lms_bin, "unload", "--all"], check=False)
+        lms_progress([lms_bin, "unload", "--all"], "Unloading current model", success="✓ Unloaded current model")
 
-    print(f"Loading {target_info.get('name', want_id)} (--gpu max --context-length {ctx} --parallel {parallel})...")
     cmd = [lms_bin, "load", want_key, "--gpu", "max", "--context-length", ctx, "--parallel", parallel, "--yes"]
     if want_id and want_id != want_key:
         cmd.extend(["--identifier", want_id])
-    proc = subprocess.run(cmd, check=False)
-    if proc.returncode != 0 and want_key != want_id:
-        subprocess.run(
+    label = f"Loading {target_info.get('name', want_id)}"
+    rc = lms_progress(cmd, label, success=f"✓ Loaded {want_key} in {{elapsed}}s")
+    if rc != 0 and want_key != want_id:
+        rc = lms_progress(
             [lms_bin, "load", want_id, "--gpu", "max", "--context-length", ctx, "--parallel", parallel, "--yes"],
-            check=True,
+            f"Loading {want_id}",
+            success=f"✓ Loaded {want_id} in {{elapsed}}s",
         )
-    elif proc.returncode != 0:
-        raise SystemExit(f"Failed to load model {want_key} via lms.")
+    if rc != 0:
+        raise SystemExit(f"Failed to load model {want_key}.")
 
     print(f"Active model: {want_id} (ctx {ctx})")
     if prev_saved:
-        print("Hint: another model was previously loaded. Run 'studio model restore' when finished.")
+        print("Another model was previously loaded. Use Restore previous model on the switch screen to bring it back.")
+
+
+
+def lms_progress(cmd: list[str], label: str, success: str | None = None) -> int:
+    """Run an lms command with the shared single-line progress display."""
+    rc, _lines = tui.run_with_progress(cmd, label, success=success)
+    return rc
+
+
+def _agent_users(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """Detected agents plus, for each local model key, the agents configured to use it."""
+    agents = agent_sync.detect_agents()
+    local = installed_models.scan_local_models()
+    users: dict[str, list[str]] = {}
+    for a in agents:
+        cur = a.get("current_model") or ""
+        parts = [x.strip() for x in cur.split(",") if x.strip()]
+        matched = []
+        missing = []
+        for part in parts:
+            hit = installed_models.resolve_local_model(part, local)
+            if hit and hit.get("model_key"):
+                matched.append(hit["model_key"])
+                users.setdefault(hit["model_key"], [])
+                if a["name"] not in users[hit["model_key"]]:
+                    users[hit["model_key"]].append(a["name"])
+            else:
+                missing.append(part)
+        a["_matched"] = matched
+        a["_missing"] = missing
+    return agents, users
+
+
+def _loaded_header(rows: list[dict[str, Any]]) -> str:
+    loaded = [r for r in rows if r.get("loaded")]
+    if not loaded:
+        return "Loaded: (none)"
+    bits = []
+    for r in loaded:
+        size = f", {r['size_gb']:.2f} GB" if r.get("size_gb") else ""
+        bits.append(f"{r['key']} ({r.get('quant') or '?'}{size})")
+    return "Loaded: " + "; ".join(bits)
+
+
+def _agent_table(agents: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[str]:
+    loaded_keys = {r["key"] for r in rows if r.get("loaded")}
+    lines = ["Agents"]
+    for a in agents:
+        mode = "auto-wire" if a.get("mode") == "auto" else "snippet"
+        cur = a.get("current_model") or "-"
+        flag = ""
+        if a.get("_missing"):
+            flag = "  ! not found locally"
+        elif a.get("_matched") and not any(k in loaded_keys for k in a["_matched"]):
+            flag = "  ! not loaded"
+        lines.append(f"  {a['id']:<9} {a['name']:<22} {mode:<9} {cur}{flag}")
+    return lines
+
+
+def _pick_local_model(title: str, note: str | None = None) -> dict[str, Any] | None:
+    rows = installed_models.local_llm_rows()
+    if not rows:
+        return None
+    agents, users = _agent_users(rows)
+    items = [installed_models.format_model_row(r, users.get(r["key"])) for r in rows]
+    items.append("[b] Back")
+    header = [_loaded_header(rows)]
+    if note:
+        header.append(note)
+    action, idx = tui.choose(items, title=title, header=header,
+                             hints="[↑/↓] move  [Enter] select  [b/Esc] back")
+    if action != "select" or idx >= len(rows):
+        return None
+    return rows[idx]
+
+
+def _show_model_details(row: dict[str, Any], users: list[str]) -> None:
+    size = f"{row['size_gb']:.2f} GB" if row.get("size_gb") else "?"
+    lines = [
+        f"Model:   {row['key']}",
+        f"Name:    {row.get('display_name') or row['key']}",
+        f"Quant:   {row.get('quant') or '?'}",
+        f"Size:    {size}",
+        f"Params:  {row.get('params') or '?'}",
+        f"Kind:    {row.get('kind') or 'llm'}",
+        f"Loaded:  {'yes' if row.get('loaded') else 'no'}",
+        f"Agents:  {', '.join(users) if users else '-'}",
+        f"File:    {row.get('path') or row.get('filename') or '-'}",
+        "",
+        "Copyable command:",
+        f"  lms load {row['key']} --gpu max --yes",
+    ]
+    tui.page(lines, title=f"Model details - {row['key']}")
+
+
+def _load_key(key: str, reload: bool = False) -> None:
+    lms = find_lms_bin()
+    if not lms:
+        tui.page(["LM Studio CLI ('lms') was not found.", "Install LM Studio, then open this screen again."], title="Load model")
+        return
+    verb = "Reload" if reload else "Load"
+    if not tui.confirm(f"{verb} '{key}' in LM Studio?", default=True):
+        return
+    if reload:
+        lms_progress([lms, "unload", key], f"Unloading {key}", success=f"✓ Unloaded {key}")
+    _free_comfy_vram_for_llm()
+    lms_progress(
+        [lms, "load", key, "--gpu", "max", "--yes"],
+        f"Loading {key}",
+        success=f"✓ Loaded {key} in {{elapsed}}s",
+    )
+    tui.ask("Press Enter to continue...")
+
+
+def _unload_key(key: str) -> None:
+    lms = find_lms_bin()
+    if not lms:
+        tui.page(["LM Studio CLI ('lms') was not found."], title="Unload model")
+        return
+    if not tui.confirm(f"Unload '{key}' from LM Studio?", default=False):
+        return
+    lms_progress([lms, "unload", key], f"Unloading {key}", success=f"✓ Unloaded {key} in {{elapsed}}s")
+    tui.ask("Press Enter to continue...")
+
+
+def _wire_chosen_model(row: dict[str, Any], load_first: bool = False) -> None:
+    if load_first and not row.get("loaded"):
+        _load_key(row["key"])
+    wire_model_interactive(row["key"])
+
+
+def _model_actions(row: dict[str, Any]) -> None:
+    while True:
+        rows = installed_models.local_llm_rows()
+        fresh = next((r for r in rows if r["key"] == row["key"]), row)
+        row = fresh
+        _agents, users = _agent_users(rows)
+        if row.get("loaded"):
+            load_label = f"Reload {row['key']} in LM Studio"
+        else:
+            load_label = f"Load {row['key']} in LM Studio"
+        items = [load_label]
+        if row.get("loaded"):
+            items.append(f"Unload {row['key']}")
+        items += [
+            "Load + wire into agent(s)",
+            "Wire into agent(s) only",
+            "Show model details",
+            "[b] Back",
+        ]
+        header = [
+            installed_models.format_model_row(row, users.get(row["key"])),
+            _loaded_header(rows),
+        ]
+        action, idx = tui.choose(items, title=f"Model: {row['key']}", header=header)
+        if action != "select" or items[idx].startswith("[b]"):
+            return
+        choice = items[idx]
+        if choice.startswith("Load + wire"):
+            _wire_chosen_model(row, load_first=True)
+        elif choice.startswith("Wire"):
+            _wire_chosen_model(row, load_first=False)
+        elif choice.startswith("Show"):
+            _show_model_details(row, users.get(row["key"]) or [])
+        elif choice.startswith("Unload"):
+            _unload_key(row["key"])
+        elif choice.startswith("Reload") or choice.startswith("Load "):
+            _load_key(row["key"], reload=choice.startswith("Reload"))
+
+
+def _wire_agent_first() -> None:
+    agents, _users = _agent_users(installed_models.local_llm_rows())
+    labels = []
+    for a in agents:
+        cur = f"  (current: {a['current_model']})" if a.get("current_model") else ""
+        mode = "auto-wire" if a.get("mode") == "auto" else "snippet"
+        labels.append(f"{a['name']} [{mode}]{cur}")
+    labels.append("[b] Back")
+    action, idx = tui.choose(labels, title="Wire a model into which agent?")
+    if action != "select" or idx >= len(agents):
+        return
+    agent = agents[idx]
+    note = None
+    if agent.get("_missing"):
+        old = ", ".join(agent["_missing"])
+        note = f"{agent['name']} is currently set to \"{old}\", which was not found in LM Studio. Pick an installed model below:"
+    elif agent.get("current_model"):
+        note = f"{agent['name']} is currently set to \"{agent['current_model']}\". Pick the model to wire:"
+    else:
+        note = f"Pick the model to wire into {agent['name']}:"
+    row = _pick_local_model(f"Models for {agent['name']}", note)
+    if not row:
+        rows = installed_models.local_llm_rows()
+        if not rows:
+            _empty_models_state()
+        return
+    if not row.get("loaded") and row.get("kind") != "embedding":
+        if tui.confirm(f"'{row['key']}' is installed but not loaded. Load it in LM Studio first?", default=False):
+            _load_key(row["key"])
+    # Preview/apply for this one agent, reusing the existing preview flow by targeting it.
+    _wire_one_agent(row["key"], agent["id"])
+
+
+def _wire_one_agent(model_id: str, agent_id: str) -> None:
+    import io
+    buf = io.StringIO()
+    old = sys.stdout
+    try:
+        sys.stdout = buf
+        agent_sync.wire(model_id, [agent_id], dry_run=True)
+    finally:
+        sys.stdout = old
+    preview = buf.getvalue().splitlines()
+    auto = agent_id in ("hermes", "pi")
+    keys_map = {"y": "apply"} if auto else {}
+    hints = "[j/k] scroll  [b/Esc] back" + ("  [y] apply these changes" if auto else "")
+    body = preview + (["", "(preview only - nothing written yet)"] if auto else [])
+    act = tui.page(body, title=f"Wire '{model_id}' into {agent_id}", hints=hints, keys=keys_map)
+    if act == "apply":
+        buf = io.StringIO()
+        try:
+            sys.stdout = buf
+            agent_sync.wire(model_id, [agent_id], dry_run=False, yes=True)
+        finally:
+            sys.stdout = old
+        tui.page(buf.getvalue().splitlines(), title=f"Wire '{model_id}' - done")
+
+
+def _empty_models_state() -> str:
+    items = [
+        "Browse top Hugging Face models",
+        "Search Hugging Face",
+        "[b] Back",
+    ]
+    action, idx = tui.choose(
+        items,
+        title="No local models",
+        header=["No models are installed in LM Studio yet.", "Download one here, then come back to load and wire it."],
+    )
+    if action != "select" or idx == 2:
+        return "back"
+    return "hf" if idx == 0 else "search"
+
+
+def _hf_from_switcher(kind: str) -> None:
+    ns = argparse.Namespace(
+        limit=10, sort=None, vram_gb=None, ram_gb=None, all=False, coding=False,
+        tag=None, min_vram=None, json=False, query=None,
+    )
+    if kind == "hf":
+        _hf_browser(None, ns)
+        return
+    q = tui.ask("Search Hugging Face GGUF models: ")
+    if q and q.strip():
+        _hf_browser(q.strip(), ns)
+
+
+
+def _missing_model_recovery(target_info: dict[str, Any], dry_run: bool = False) -> None:
+    """A role or model id did not match anything installed. Never hand the raw name to lms."""
+    name = target_info.get("name") or target_info.get("model_id")
+    rows = installed_models.local_llm_rows()
+    if target_info.get("unresolved_role"):
+        msg = f"Role '{name}' is not set up yet, and no installed model matches it."
+    else:
+        msg = f"'{name}' was not found in LM Studio."
+    if dry_run:
+        print(f"[dry-run] {msg}")
+        if rows:
+            print("Installed models:")
+            for r in rows:
+                print("  " + installed_models.format_model_row(r))
+        return
+    interactive = False
+    try:
+        interactive = tui.interactive_enabled()
+    except Exception:
+        interactive = False
+    if interactive:
+        if not rows:
+            kind = _empty_models_state()
+            if kind != "back":
+                _hf_from_switcher(kind)
+            return
+        row = _pick_local_model("Pick an installed model", msg + " Pick an installed model below:")
+        if row:
+            _model_actions(row)
+        return
+    print(msg)
+    if rows:
+        print("Installed models:")
+        for r in rows:
+            print("  " + installed_models.format_model_row(r))
+    else:
+        print("No local models are installed.")
+
+
+def run_model_switcher() -> None:
+    """Arrow-key Model Switcher & Agent Hub."""
+    start = 0
+    while True:
+        rows = installed_models.local_llm_rows()
+        if not rows:
+            kind = _empty_models_state()
+            if kind == "back":
+                return
+            _hf_from_switcher(kind)
+            continue
+        agents, users = _agent_users(rows)
+        header = [_loaded_header(rows), ""] + _agent_table(agents, rows) + ["", "Local models"]
+        items = [installed_models.format_model_row(r, users.get(r["key"])) for r in rows]
+        items += [
+            "[w] Wire a model into agents",
+            "[h] Browse / download more models (HF)",
+            "[b] Back",
+        ]
+        action, idx = tui.choose(
+            items,
+            title="Switch coding model",
+            header=header,
+            hints="[↑/↓] move  [Enter] model actions  [w] wire  [h] HF  [b/Esc] back",
+            keys={"w": "wire", "h": "hf"},
+            start=start,
+        )
+        if action in ("back", "quit"):
+            return
+        if action == "wire" or (action == "select" and items[idx].startswith("[w]")):
+            _wire_agent_first()
+            continue
+        if action == "hf" or (action == "select" and items[idx].startswith("[h]")):
+            _hf_from_switcher("hf")
+            continue
+        if action == "select":
+            if idx >= len(rows):
+                if items[idx].startswith("[b]"):
+                    return
+                continue
+            start = idx
+            _model_actions(rows[idx])
 
 
 def cmd_model(args: argparse.Namespace) -> None:
@@ -1775,7 +2197,7 @@ def cmd_model(args: argparse.Namespace) -> None:
                     f"(ctx={info['context_length']}, maxTokens={info['max_tokens']}, thinking={info['default_thinking']})"
                 )
         else:
-            print("  (not configured yet — run 'studio models recommend' or 'studio models setup')")
+            print("  (not configured yet — open 5. Recommend & set up models to choose roles)")
 
         print("\n=== Currently Loaded (LM Studio) ===")
         loaded = _get_loaded_lms_models()
@@ -1785,10 +2207,14 @@ def cmd_model(args: argparse.Namespace) -> None:
         else:
             print("  (none loaded or LM Studio not running)")
 
-        lms_bin = find_lms_bin()
-        if lms_bin:
-            print("\n=== Installed in LM Studio (lms ls) ===")
-            subprocess.run([lms_bin, "ls"], check=False)
+        print("\n=== Installed in LM Studio ===")
+        rows = installed_models.local_llm_rows()
+        if not rows:
+            print("  (no local models found)")
+        else:
+            _agents, users = _agent_users(rows)
+            for r in rows:
+                print("  " + installed_models.format_model_row(r, users.get(r["key"])))
         return
 
     if action == "current":
@@ -1847,15 +2273,15 @@ def cmd_model(args: argparse.Namespace) -> None:
             print(f"[dry-run] Would restore: {prev}")
             return
         _free_comfy_vram_for_llm()
-        subprocess.run([lms_bin, "unload", "--all"], check=False)
+        lms_progress([lms_bin, "unload", "--all"], "Unloading current model", success="✓ Unloaded current model")
         for item in prev:
             key = item["key"]
             ctx = str(item.get("context_length") or os.environ.get("STUDIO_LLM_CTX", "32768"))
             parallel = str(item.get("parallel") or _llm_parallel())
-            print(f"Restoring {key} (ctx {ctx}, parallel {parallel})...")
-            subprocess.run(
+            lms_progress(
                 [lms_bin, "load", key, "--context-length", ctx, "--parallel", parallel, "--yes"],
-                check=False,
+                f"Restoring {key}",
+                success=f"✓ Loaded {key} in {{elapsed}}s",
             )
         state_path.unlink(missing_ok=True)
         print("Restored previous LM Studio model.")
@@ -1968,7 +2394,7 @@ def register_subcommands(sub: argparse._SubParsersAction) -> None:
     phf2.set_defaults(func=cmd_models_hf, query=None)
 
     pmod = sub.add_parser("model", help="List, inspect, switch, auto-route, or restore LM Studio models")
-    pmod.add_argument("action", nargs="?", default="list", choices=["list", "current", "use", "auto", "restore", "wire"])
+    pmod.add_argument("action", nargs="?", default="list", choices=["list", "current", "use", "auto", "restore", "wire", "switcher"])
     pmod.add_argument("target", nargs="?", default=None, help="Role or model ID (for 'use') or task description (for 'auto')")
     pmod.add_argument("extra", nargs="*", help="Additional task words (for 'auto')")
     pmod.add_argument("--json", action="store_true", help="JSON output (for 'current')")
@@ -1980,6 +2406,9 @@ def register_subcommands(sub: argparse._SubParsersAction) -> None:
     pmod.add_argument("--yes", "-y", action="store_true", help="For 'wire': apply without asking")
 
     def _dispatch_model(a: argparse.Namespace) -> None:
+        if a.action == "switcher":
+            run_model_switcher()
+            return
         if a.action == "wire":
             if not a.target:
                 raise SystemExit("Usage: studio model wire <model-id> [--agent hermes,pi] [--dry-run] [--yes]")

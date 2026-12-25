@@ -131,6 +131,10 @@ def scan_local_models(extra_dirs: list[str] | None = None) -> dict[str, Any]:
                 "repo_base": normalize_base(repo) if repo else None,
                 "loaded": False,
                 "sources": [source],
+                "display_name": None,
+                "size_bytes": None,
+                "kind": None,
+                "params": None,
             }
             entries[ident] = e
         else:
@@ -161,6 +165,18 @@ def scan_local_models(extra_dirs: list[str] | None = None) -> dict[str, Any]:
         q = item.get("quantization")
         qname = q.get("name") if isinstance(q, dict) else (q if isinstance(q, str) else None)
         add(repo, Path(path).name, path, key=item.get("modelKey"), lms_quant=qname, source="lms ls")
+        fname = Path(path).name
+        repo_l = repo.lower() if repo else ""
+        ident = f"{repo_l}|{_SHARD_RE.sub('', fname.lower()[:-5] if fname.lower().endswith('.gguf') else fname.lower())}"
+        e = entries.get(ident)
+        if e is not None:
+            e["display_name"] = item.get("displayName") or e.get("display_name")
+            if item.get("sizeBytes"):
+                e["size_bytes"] = int(item["sizeBytes"])
+            e["kind"] = item.get("type") or e.get("kind")
+            e["params"] = item.get("paramsString") or e.get("params")
+            e["architecture"] = item.get("architecture") or e.get("architecture")
+            e["indexed"] = item.get("indexedModelIdentifier") or path
 
     loaded_ids: list[dict[str, Any]] = []
     for item in _lms_json(["ps"]):
@@ -260,3 +276,129 @@ def annotate(rows: list[dict[str, Any]], local: dict[str, Any]) -> None:
     for r in rows:
         info = match_model(local, r.get("repo"), r.get("best_quant") or r.get("quant"), r.get("file") or r.get("filename"))
         r.update(info)
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def model_aliases(e: dict[str, Any]) -> set[str]:
+    """Comparable names for one local model: key, display name, path, file stem."""
+    names: set[str] = set()
+    for raw in (
+        e.get("model_key"),
+        e.get("display_name"),
+        e.get("filename"),
+        e.get("path"),
+        e.get("indexed"),
+        e.get("repo"),
+    ):
+        if not raw:
+            continue
+        text = str(raw)
+        names.add(text.lower())
+        names.add(_slug(text))
+        stem = Path(text).name
+        if stem.lower().endswith(".gguf"):
+            stem = stem[:-5]
+        names.add(stem.lower())
+        names.add(_slug(stem))
+        parts = Path(text).parts
+        if len(parts) >= 2:
+            names.add(parts[-2].lower())
+            names.add(_slug(parts[-2]))
+    names.discard("")
+    return names
+
+
+def resolve_local_model(query: str, local: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Find a local model for a user/agent model id.
+
+    Matches exact modelKey, case-insensitive key, normalized slug, displayName,
+    and path / indexedModelIdentifier / filename stem, including a publisher prefix.
+    """
+    if not query:
+        return None
+    local = local or scan_local_models()
+    models = local.get("models") or []
+    q = query.strip()
+    ql = q.lower()
+    qs = _slug(q)
+    qstem = Path(q).name
+    if qstem.lower().endswith(".gguf"):
+        qstem = qstem[:-5]
+
+    def key_of(e):
+        return (e.get("model_key") or "")
+
+    for e in models:
+        if key_of(e) and key_of(e) == q:
+            return e
+    for e in models:
+        if key_of(e) and key_of(e).lower() == ql:
+            return e
+    for e in models:
+        if qs and qs in {_slug(key_of(e)), _slug(e.get("display_name") or "")}:
+            return e
+    for e in models:
+        aliases = model_aliases(e)
+        if ql in aliases or (qs and qs in aliases) or qstem.lower() in aliases or _slug(qstem) in aliases:
+            return e
+    arch_hits = [e for e in models if (e.get("architecture") or "").lower() == ql]
+    if len(arch_hits) == 1:
+        return arch_hits[0]
+    # unique prefix, e.g. "devstral" -> devstral-small-2-24b-instruct-2512
+    if len(qs) >= 4:
+        pref = [e for e in models if _slug(e.get("model_key") or "").startswith(qs)]
+        if len(pref) == 1:
+            return pref[0]
+    # publisher prefix or partial path: "publisher/model-key" or a longer file name
+    hits = []
+    for e in models:
+        k = key_of(e).lower()
+        if k and (ql.endswith("/" + k) or ql.endswith(k) or k in ql.split("/")):
+            hits.append(e)
+    if len(hits) == 1:
+        return hits[0]
+    return None
+
+
+def local_llm_rows(local: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Deduplicated local models for pickers, LLMs first, embeddings last."""
+    local = local or scan_local_models()
+    rows = []
+    seen = set()
+    for e in local.get("models") or []:
+        key = e.get("model_key") or e.get("filename")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        size = e.get("size_bytes")
+        if not size and e.get("path"):
+            try:
+                size = Path(e["path"]).stat().st_size
+            except OSError:
+                size = None
+        rows.append({
+            "key": e.get("model_key") or Path(e.get("filename") or "").stem,
+            "display_name": e.get("display_name") or e.get("model_key") or e.get("filename"),
+            "quant": e.get("quant") or "?",
+            "size_gb": (size / 1e9) if size else None,
+            "loaded": bool(e.get("loaded")),
+            "kind": e.get("kind") or ("embedding" if "embed" in str(key).lower() else "llm"),
+            "params": e.get("params"),
+            "path": e.get("path"),
+            "filename": e.get("filename"),
+            "repo": e.get("repo"),
+        })
+    rows.sort(key=lambda r: (r["kind"] == "embedding", not r["loaded"], r["key"].lower()))
+    return rows
+
+
+def format_model_row(r: dict[str, Any], users: list[str] | None = None) -> str:
+    size = f"{r['size_gb']:.2f} GB" if r.get("size_gb") else "size ?"
+    badge = "  LOADED" if r.get("loaded") else ""
+    kind = "  [embedding]" if r.get("kind") == "embedding" else ""
+    params = f"  {r['params']}" if r.get("params") else ""
+    used = f"  <- {', '.join(users)}" if users else ""
+    return f"{r['key']}  {r.get('quant') or '?'}  {size}{params}{badge}{kind}{used}"
