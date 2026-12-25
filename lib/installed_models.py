@@ -387,6 +387,7 @@ def local_llm_rows(local: dict[str, Any] | None = None) -> list[dict[str, Any]]:
             "loaded": bool(e.get("loaded")),
             "kind": e.get("kind") or ("embedding" if "embed" in str(key).lower() else "llm"),
             "params": e.get("params"),
+            "architecture": e.get("architecture"),
             "path": e.get("path"),
             "filename": e.get("filename"),
             "repo": e.get("repo"),
@@ -399,6 +400,8 @@ def format_model_row(r: dict[str, Any], users: list[str] | None = None) -> str:
     size = f"{r['size_gb']:.2f} GB" if r.get("size_gb") else "size ?"
     badge = "  LOADED" if r.get("loaded") else ""
     kind = "  [embedding]" if r.get("kind") == "embedding" else ""
+    if str(r.get("architecture") or "").lower().startswith("strata"):
+        kind += "  [Strata engine, not LM Studio]"
     params = f"  {r['params']}" if r.get("params") else ""
     used = f"  <- {', '.join(users)}" if users else ""
     return f"{r['key']}  {r.get('quant') or '?'}  {size}{params}{badge}{kind}{used}"

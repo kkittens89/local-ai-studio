@@ -798,7 +798,10 @@ def _load_local_model(r: dict[str, Any]) -> None:
         return
     if not tui.confirm(f"Load '{key}' in LM Studio now?", default=False):
         return
-    lms_progress([lms, "load", key, "--gpu", "max", "--yes"], f"Loading {key}", success=f"✓ Loaded {key} in {{elapsed}}s")
+    rc = lms_progress([lms, "load", key, "--gpu", "max", "--yes"], f"Loading {key}", success=f"✓ Loaded {key} in {{elapsed}}s")
+    if rc != 0:
+        show_load_failure(key)
+        return
     tui.ask("Press Enter to continue...")
 
 
@@ -1837,6 +1840,24 @@ def _switch_to_model(target_info: dict[str, Any], dry_run: bool = False) -> None
             success=f"✓ Loaded {want_id} in {{elapsed}}s",
         )
     if rc != 0:
+        if prev_saved:
+            state_path = get_prev_model_state_path()
+            try:
+                prev = json.loads(state_path.read_text(encoding="utf-8"))
+            except Exception:
+                prev = []
+            for item in prev:
+                key = item.get("key")
+                if not key:
+                    continue
+                ctx_prev = str(item.get("context_length") or os.environ.get("STUDIO_LLM_CTX", "32768"))
+                print(f"Load failed. Restoring previously loaded model {key}...")
+                lms_progress(
+                    [lms_bin, "load", key, "--context-length", ctx_prev, "--yes"],
+                    f"Restoring {key}",
+                    success=f"✓ Loaded {key} in {{elapsed}}s",
+                )
+        show_load_failure(want_key)
         raise SystemExit(f"Failed to load model {want_key}.")
 
     print(f"Active model: {want_id} (ctx {ctx})")
@@ -1845,10 +1866,62 @@ def _switch_to_model(target_info: dict[str, Any], dry_run: bool = False) -> None
 
 
 
+_LAST_LMS_LINES: list[str] = []
+
+
 def lms_progress(cmd: list[str], label: str, success: str | None = None) -> int:
     """Run an lms command with the shared single-line progress display."""
-    rc, _lines = tui.run_with_progress(cmd, label, success=success)
+    global _LAST_LMS_LINES
+    rc, lines = tui.run_with_progress(cmd, label, success=success)
+    _LAST_LMS_LINES = list(lines)
+    if rc != 0 and "load" in cmd and "--gpu" in cmd:
+        blob = "\n".join(lines).lower()
+        memory = any(w in blob for w in ("out of memory", "not enough memory", "insufficient memory", "failed to allocate", "unable to allocate", "cuda error", "cuda0"))
+        if memory:
+            retry = []
+            skip = False
+            for i, part in enumerate(cmd):
+                if skip:
+                    skip = False
+                    continue
+                if part == "--gpu":
+                    skip = True
+                    continue
+                retry.append(part)
+            print("Retrying with LM Studio's automatic GPU offload instead of full GPU offload...")
+            rc, lines = tui.run_with_progress(retry, label, success=success)
+            _LAST_LMS_LINES = list(lines)
     return rc
+
+
+def show_load_failure(key: str) -> None:
+    lines = tui.summarize_failure(_LAST_LMS_LINES)
+    note = tui.failure_explanation(_LAST_LMS_LINES)
+    body = [f"Could not load {key}.", ""] + lines
+    if note:
+        body += ["", note]
+    body += ["", "The model that was already loaded was left as it was, unless this load unloaded it first."]
+    try:
+        interactive = tui.interactive_enabled()
+    except Exception:
+        interactive = False
+    if not interactive:
+        for ln in body:
+            print(ln)
+        return
+    tui.page(body, title="Load failed")
+    rows = [r for r in installed_models.local_llm_rows() if r["key"] != key and not str(r.get("architecture") or "").lower().startswith("strata")]
+    if not rows:
+        return
+    items = [installed_models.format_model_row(r) for r in rows]
+    items.append("[b] Back")
+    action, idx = tui.choose(
+        items,
+        title="Pick another installed model",
+        header=[f"{key} could not be loaded in LM Studio.", "Choose a supported installed model:"],
+    )
+    if action == "select" and 0 <= idx < len(rows):
+        _model_actions(rows[idx])
 
 
 def _agent_users(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
@@ -1897,6 +1970,9 @@ def _agent_table(agents: list[dict[str, Any]], rows: list[dict[str, Any]]) -> li
             flag = "  ! not found locally"
         elif a.get("_matched") and not any(k in loaded_keys for k in a["_matched"]):
             flag = "  ! not loaded"
+        archs = {r["key"]: str(r.get("architecture") or "") for r in rows}
+        if any(archs.get(k, "").lower().startswith("strata") for k in a.get("_matched") or []):
+            flag += "  ! needs Strata engine"
         lines.append(f"  {a['id']:<9} {a['name']:<22} {mode:<9} {cur}{flag}")
     return lines
 
@@ -1948,11 +2024,14 @@ def _load_key(key: str, reload: bool = False) -> None:
     if reload:
         lms_progress([lms, "unload", key], f"Unloading {key}", success=f"✓ Unloaded {key}")
     _free_comfy_vram_for_llm()
-    lms_progress(
+    rc = lms_progress(
         [lms, "load", key, "--gpu", "max", "--yes"],
         f"Loading {key}",
         success=f"✓ Loaded {key} in {{elapsed}}s",
     )
+    if rc != 0:
+        show_load_failure(key)
+        return
     tui.ask("Press Enter to continue...")
 
 

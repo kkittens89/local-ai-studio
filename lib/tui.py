@@ -820,6 +820,53 @@ def collapse_progress(text: str) -> str:
     return "\n".join(out)
 
 
+
+def summarize_failure(lines: list[str]) -> list[str]:
+    """Keep the real error reason and drop runtime stack frames."""
+    kept: list[str] = []
+    for ln in lines:
+        text = ln.strip()
+        if not text:
+            continue
+        if text.startswith("at "):
+            continue
+        if "processTicksAndRejections" in text:
+            continue
+        kept.append(text)
+    cause_at = next((i for i, ln in enumerate(kept) if "CAUSE" in ln), None)
+    if cause_at is not None:
+        head = [ln for ln in kept[:cause_at] if not ln.startswith("(X)")]
+        cause = [ln for ln in kept[cause_at + 1:] if not ln.startswith("(X)")]
+        kept = head + cause
+    if not kept:
+        kept = ["No error details were printed."]
+    return kept[-12:]
+
+
+def failure_explanation(lines: list[str]) -> str | None:
+    blob = "\n".join(lines)
+    low = blob.lower()
+    if "unknown model architecture" in low:
+        m = re.search(r"unknown model architecture:\s*'([^']+)'", blob, re.I)
+        arch = f" '{m.group(1)}'" if m else ""
+        if m and m.group(1).lower().startswith("strata"):
+            return (
+                f"LM Studio's current runtime does not support architecture{arch}. "
+                "strata-ple is a Strata-engine architecture, not a standard llama.cpp / LM Studio architecture. "
+                "Pick a supported LM Studio model below. A newer llama.cpp runtime is not a substitute for the Strata engine."
+            )
+        return (
+            f"LM Studio's current runtime does not support architecture{arch}. "
+            "Update the runtime in LM Studio, or pick a supported model below."
+        )
+    if any(w in low for w in ("out of memory", "not enough memory", "insufficient memory", "failed to allocate", "unable to allocate", "cuda error", "cuda0")):
+        return (
+            "LM Studio could not fit this model in memory. "
+            "A model larger than GPU VRAM needs partial CPU offload instead of full GPU offload."
+        )
+    return None
+
+
 def run_with_progress(
     cmd: list[str],
     label: str,
@@ -940,9 +987,11 @@ def run_with_progress(
         print(done.replace("{elapsed}", f"{elapsed:.1f}"))
     else:
         print(f"✗ {label} failed (exit {status}) after {elapsed:.1f}s")
-        tail = [ln for ln in lines if ln.strip()][-8:]
-        for ln in tail:
+        for ln in summarize_failure(lines):
             print("  " + ln)
+        note = failure_explanation(lines)
+        if note:
+            print("  " + note)
     return status, lines
 
 def main(argv: list[str] | None = None) -> int:
