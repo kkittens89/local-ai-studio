@@ -707,18 +707,34 @@ def display_path(path: Path) -> str:
 
 
 def variant_label(v: dict[str, Any]) -> str:
-    size = f"{v['size_gb']:.2f} GB" + ("~" if v.get("size_source") == "est" else "")
-    files = f" ({v['shards']} files)" if (v.get("shards") or 1) > 1 else ""
+    src_kind = v.get("size_source")
+    size = f"{v['size_gb']:.2f} GB" + ("~" if src_kind == "est" else ("+" if src_kind == "partial" else ""))
+    shards = int(v.get("shards") or 1)
+    present = int(v.get("shards_present") or shards)
+    if v.get("incomplete_shards"):
+        files = f" (shard {present}/{shards} only)"
+    elif shards > 1:
+        files = f" ({shards} files)"
+    else:
+        files = ""
     name = v.get("quant") or "?"
     if name == "?" and v.get("file"):
         name = f"? {Path(str(v['file'])).name}"
+    sub = v.get("subfolder") or ""
+    if sub and sub.lower() != name.lower():
+        name = f"{name} [{sub}]"
     tags = []
+    if v.get("matched_include"):
+        tags.append("MATCH")
     if v.get("recommended"):
         tags.append("RECOMMENDED")
-    tags.append(v.get("fit") or "")
+    if v.get("strata_only"):
+        tags.append("[Strata engine, not LM Studio]")
+    else:
+        tags.append(v.get("fit") or "")
     if v.get("installed_status"):
         tags.append(v["installed_status"])
-    return f"{name:<11} {size:>9}{files}  needs ~{v.get('need_gb', 0):.1f} GB  " + "  ".join(t for t in tags if t)
+    return f"{name:<16} {size:>9}{files}  needs ~{v.get('need_gb', 0):.1f} GB  " + "  ".join(t for t in tags if t)
 
 
 def _run_hf(args: argparse.Namespace, interactive: bool = False) -> None:
@@ -726,6 +742,9 @@ def _run_hf(args: argparse.Namespace, interactive: bool = False) -> None:
     if isinstance(query, list):
         query = " ".join(query).strip()
     query = query or None
+    if query and hf_search.parse_hf_input(query):
+        cmd_models_paste(args, raw=query)
+        return
     limit = max(1, int(args.limit or 10))
     sort = args.sort
     if sort and sort.lower() not in hf_search.SORT_KEYS:
@@ -756,11 +775,12 @@ def _run_hf(args: argparse.Namespace, interactive: bool = False) -> None:
 
 
 def _row_label(i: int, r: dict[str, Any]) -> str:
-    size = f"{r['size_gb']:.2f} GB" + ("~" if r.get("size_source") == "est" else "")
+    size = f"{r['size_gb']:.2f} GB" + ("~" if r.get("size_source") == "est" else ("+" if r.get("size_source") == "partial" else ""))
     own = f"  {r['installed_badge']}" if r.get("installed_status") else ""
     n = r.get("variant_count") or 0
     extra = f"  {n} quants" if n > 1 else ""
-    return f"{r['repo']}  [{r.get('best_quant') or '?'}, {size}, {r['fit']}]{extra}{own}"
+    fit_txt = "Strata engine, not LM Studio" if r.get("strata_only") else r["fit"]
+    return f"{r['repo']}  [{r.get('best_quant') or '?'}, {size}, {fit_txt}]{extra}{own}"
 
 
 def _hf_detail_lines(r: dict[str, Any]) -> list[str]:
@@ -842,24 +862,66 @@ def wire_model_interactive(model_id: str, ctx: int | None = None) -> None:
 
 
 def _variant_command(r: dict[str, Any], v: dict[str, Any] | None) -> str:
+    rev = r.get("revision")
     if v is None:
         return r["lms_command"]
-    return hf_search.lms_hint(r["repo"], v.get("quant"), v.get("file"))
+    return hf_search.lms_hint(r["repo"], v.get("quant"), v.get("file"), revision=rev)
+
+
+def _llama_server_lines(r: dict[str, Any], v: dict[str, Any] | None = None) -> list[str]:
+    hw = detect_hardware()
+    vram_gb = float((hw.get("gpu") or {}).get("vram_gb") or 16.0)
+    fname = (v or {}).get("file") or r.get("file") or "<model.gguf>"
+    size_gb = float((v or {}).get("size_gb") or r.get("size_gb") or 0.0)
+    local_guess = f"~/.lmstudio/models/{r['repo']}/{fname}"
+    cmd64 = hf_search.llama_server_command(local_guess, vram_gb=vram_gb, ctx=65536, model_size_gb=size_gb)
+    ls_bin = shutil.which("llama-server")
+    lines = [
+        f"Model:        {r['repo']} ({(v or {}).get('quant') or r.get('best_quant') or '?'})",
+        f"llama-server: {ls_bin if ls_bin else 'NOT installed (install llama.cpp b13171+ for Qwen 4)'}",
+        f"GPU budget:   {vram_gb:g} GB VRAM (model ~{size_gb:.2f} GB)",
+        "",
+        "Ready-to-run llama-server command (64K ctx, Jinja tool calling, KV q8_0):",
+        f"  {cmd64}",
+        "",
+        "Then point Hermes at http://127.0.0.1:8080/v1 via Menu 6 -> [e] Hermes settings.",
+    ]
+    if (v or r).get("incomplete_shards"):
+        lines += [
+            "",
+            "NOTE: This repo only hosts shard 1 of a split GGUF.",
+            "Download the matching upstream shard 2 / PLE table into the same folder before running.",
+        ]
+    return lines
 
 
 def _download_variant(r: dict[str, Any], v: dict[str, Any] | None) -> str:
     """Confirm (with size + free disk) and download one quant. Returns 'done' or 'cancel'."""
-    lms = find_lms_bin()
-    cmd = _variant_command(r, v)
-    if not lms:
-        tui.page(["LM Studio CLI ('lms') not found.", f"Download manually: {cmd}"], title="Download")
+    if (v or {}).get("strata_only") or r.get("strata_only"):
+        tui.page([
+            f"{r['repo']} is a Strata-engine model (strata-ple), NOT an LM Studio / llama.cpp chat model.",
+            "LM Studio's llama.cpp runtime will reject it with: unknown model architecture: 'strata-ple'.",
+            "",
+            "Pick a standard GGUF repo instead (e.g. Unbound-GGUF, Heretic-v3-GGUF, or GSQ-RCO-GGUF).",
+        ], title="Strata-only model")
         return "cancel"
+    lms = find_lms_bin()
+    hf_cli = shutil.which("hf") or shutil.which("huggingface-cli")
+    rev = r.get("revision")
+    cmd = _variant_command(r, v)
     quant = (v or {}).get("quant") or r.get("best_quant") or "?"
     size = (v or {}).get("size_gb", r.get("size_gb", 0.0))
-    est = "~" if (v or r).get("size_source") == "est" else ""
-    shards = (v or {}).get("shards") or r.get("shards") or 1
+    est = "~" if (v or r).get("size_source") == "est" else ("+" if (v or r).get("size_source") == "partial" else "")
+    shards = int((v or {}).get("shards") or r.get("shards") or 1)
     files = f" ({shards} files)" if shards > 1 else ""
-    msg = f"Download {r['repo']} [{quant}] - {size:.2f} GB{est}{files}? {free_disk_text()}"
+    extra_warn = ""
+    if (v or r).get("incomplete_shards"):
+        present = int((v or r).get("shards_present") or 1)
+        extra_warn = f" [NOTE: repo only has shard {present}/{shards}; upstream shard 2 also required]"
+    if not lms and not hf_cli:
+        tui.page(["Neither LM Studio CLI ('lms') nor 'hf' CLI was found.", f"Download manually: {cmd}"], title="Download")
+        return "cancel"
+    msg = f"Download {r['repo']} [{quant}] - {size:.2f} GB{est}{files}? {free_disk_text()}{extra_warn}"
     owned = bool((v or r).get("installed"))
     if owned:
         msg = f"{r['repo']} [{quant}] is already installed. Download another copy anyway? {size:.2f} GB{files}. {free_disk_text()}"
@@ -868,10 +930,21 @@ def _download_variant(r: dict[str, Any], v: dict[str, Any] | None) -> str:
                f"Download {r['repo']} [{quant}] - {size:.2f} GB{est}{files} anyway? {free_disk_text()}")
     if not tui.confirm(msg, default=False):
         return "cancel"
-    lms_progress([lms, *hf_search.lms_args(r["repo"], quant, (v or {}).get("file") or r.get("file"))],
+    if hf_cli and rev and (shards > 1 or (v or {}).get("subfolder")):
+        sub = (v or {}).get("subfolder") or ""
+        pattern = f"{sub}/*.gguf" if sub else str((v or {}).get("file") or "*.gguf")
+        dest_dir = str(model_storage_dir() / r["repo"])
+        dl_cmd = [hf_cli, "download", r["repo"], "--revision", rev, "--include", pattern, "--local-dir", dest_dir]
+    else:
+        dl_cmd = [lms, *hf_search.lms_args(r["repo"], quant, (v or {}).get("file") or r.get("file"), revision=rev)]
+    lms_progress(dl_cmd,
                  f"Downloading {r['repo']} [{quant}]",
                  success=f"✓ Downloaded {r['repo']} [{quant}] in {{elapsed}}s")
     _LOCAL_CACHE.pop("data", None)
+    if shards > 1 or (v or r).get("fit") == hf_search.FIT_OFFLOAD:
+        print()
+        for ln in _llama_server_lines(r, v):
+            print("  " + ln)
     tui.ask("Press Enter to continue...")
     return "done"
 
@@ -879,15 +952,23 @@ def _download_variant(r: dict[str, Any], v: dict[str, Any] | None) -> str:
 def _hf_detail(r: dict[str, Any]) -> str:
     """Model detail + quant picker. Returns 'back' or 'quit'."""
     variants = list(r.get("variants") or [])
-    start = 0
+    start = int(r.get("preselect_index") or 0)
+    if start < 0 or start >= len(variants):
+        start = 0
     while True:
         hw_note = free_disk_text()
+        rev_note = f"  Revision: {r['revision']}" if r.get("revision") else None
         header = [
             r["repo"],
             f"  URL: {r['url']}",
+            *([rev_note] if rev_note else []),
             f"  Params: {r.get('params_label', '?')} | context {hf_search.human_ctx(r.get('context_length'))}",
             f"  {hw_note}",
         ]
+        if r.get("strata_only"):
+            header.append("  WARNING: Strata-engine model (strata-ple) - NOT supported by LM Studio / llama.cpp.")
+        if r.get("incomplete_shards"):
+            header.append("  NOTE: This repo hosts shard 1 only; upstream shard 2 / PLE table is also required.")
         if r.get("installed_status"):
             header.append(f"  On disk: {r['installed_status']}  ({', '.join(r.get('installed_files') or [])})")
             if r.get("local_model_keys"):
@@ -910,20 +991,22 @@ def _hf_detail(r: dict[str, Any]) -> str:
         if r.get("installed_status") and _lms_key_for(r):
             items.append(f"[u] Load {_lms_key_for(r)} in LM Studio")
             actions.append(("load", None))
+        items.append("[l] Show llama-server command (for Hermes / RAM offload)")
+        actions.append(("llama", None))
         items.append("[w] Wire this model into agents (Hermes, pi, ...)")
         actions.append(("wire", None))
         items.append("[b] Back to results")
         actions.append(("back", None))
         if variants:
-            rec = next((v for v in variants if v.get("recommended")), variants[0])
+            rec = next((v for v in variants if v.get("matched_include")), None) or next((v for v in variants if v.get("recommended")), variants[0])
             header.append(
-                f"  {len(variants)} quantized version(s). Recommended: {rec['quant']} - download {rec['size_gb']:.2f} GB"
+                f"  {len(variants)} quantized version(s). Highlighted: {rec['quant']} - download {rec['size_gb']:.2f} GB"
                 + (f" ({rec['shards']} files)" if (rec.get("shards") or 1) > 1 else "")
             )
         header.append("  Pick a quant and press Enter to download it (asks for confirmation first).")
-        hints = "[↑/↓ j/k] move  [Enter] download / choose  [u] load  [w] wire  [b/Esc] back  [?] help  [q] quit"
+        hints = "[↑/↓ j/k] move  [Enter] download / choose  [l] llama-server  [u] load  [w] wire  [b/Esc] back  [q] quit"
         action, idx = tui.choose(items, title="Model details - choose a quant", header=header, hints=hints,
-                                 keys={"u": "load", "w": "wire"}, start=start)
+                                 keys={"u": "load", "w": "wire", "l": "llama"}, start=start)
         if action == "quit":
             return "quit"
         if action == "back":
@@ -937,6 +1020,9 @@ def _hf_detail(r: dict[str, Any]) -> str:
             return "back"
         if kind == "load":
             _load_local_model(r)
+        elif kind == "llama":
+            chosen_v = variants[start] if 0 <= start < len(variants) else (variants[0] if variants else None)
+            tui.page(_llama_server_lines(r, chosen_v), title="llama-server command")
         elif kind == "wire":
             key = _lms_key_for(r)
             if not key:
@@ -947,6 +1033,73 @@ def _hf_detail(r: dict[str, Any]) -> str:
             wire_model_interactive(key, None)
         elif kind == "variant":
             _download_variant(r, v)
+
+
+def _paste_hf_repo_interactive(args: argparse.Namespace, prefill: str | None = None) -> str:
+    """Prompt for an HF repo, URL, or hf download command and open every GGUF variant directly."""
+    raw = prefill
+    if not raw:
+        raw = tui.ask("Paste HF repo, URL, or hf download command: ")
+    if not raw or not raw.strip():
+        return "back"
+    spec = hf_search.parse_hf_input(raw)
+    if not spec:
+        tui.page([
+            f"Could not recognize a Hugging Face repo in: {raw.strip()}",
+            "",
+            "Accepted formats:",
+            "  owner/repo",
+            "  https://huggingface.co/owner/repo",
+            "  https://huggingface.co/owner/repo/tree/v1.4",
+            '  hf download owner/repo --revision v1.4 --include "IQ4_XS/*.gguf"',
+        ], title="Paste Hugging Face model")
+        return "back"
+    hw, vram, ram = _hf_hardware(args)
+    try:
+        r = hf_search.inspect_repo(spec, vram_gb=vram, ram_gb=ram)
+    except hf_search.HFError as e:
+        tui.page([f"Could not load {spec['repo']}: {e}"], title="Paste Hugging Face model")
+        return "back"
+    annotate_variants(r, _local_models_cached(hw))
+    return _hf_detail(r)
+
+
+def cmd_models_paste(args: argparse.Namespace, raw: str | None = None) -> None:
+    text = raw if raw is not None else " ".join(getattr(args, "spec", []) or []).strip()
+    if not text:
+        if _tui_ok():
+            _paste_hf_repo_interactive(args)
+            return
+        raise SystemExit("Usage: studio models paste <owner/repo | https://huggingface.co/... | 'hf download ...'>")
+    spec = hf_search.parse_hf_input(text)
+    if not spec:
+        raise SystemExit(f"Could not parse Hugging Face repo/URL/command: {text}")
+    hw, vram, ram = _hf_hardware(args)
+    try:
+        r = hf_search.inspect_repo(spec, vram_gb=vram, ram_gb=ram)
+    except hf_search.HFError as e:
+        raise SystemExit(f"Hugging Face error: {e}") from e
+    annotate_variants(r, _local_models_cached(hw))
+    if getattr(args, "json", False):
+        print(json.dumps({"hardware": {"vram_gb": vram, "ram_gb": ram, "gpu_name": (hw.get("gpu") or {}).get("name")}, "model": r}, indent=2))
+        return
+    if _tui_ok() and not os.environ.get("STUDIO_NO_PROMPT"):
+        _hf_detail(r)
+        return
+    print(f"=== {r['repo']}" + (f" (revision: {r['revision']})" if r.get("revision") else "") + " ===")
+    print(f"Hardware: {vram:g} GB VRAM, {ram:g} GB RAM | {free_disk_text()}")
+    print(f"URL:      {r['url']}")
+    if r.get("strata_only"):
+        print("WARNING:  Strata-engine model (strata-ple) - NOT supported by LM Studio / llama.cpp.")
+    if r.get("incomplete_shards"):
+        print("NOTE:     Repo hosts shard 1 only; upstream shard 2 / PLE table is also required.")
+    print(f"Variants: {len(r.get('variants') or [])} GGUF variant(s) (nothing hidden)")
+    print()
+    for i, v in enumerate(r.get("variants") or [], 1):
+        print(f"  {i:>2}. {variant_label(v)}")
+    print()
+    print("Download example:")
+    print("  " + r["lms_command"])
 
 
 def _hf_browser(query: str | None, args: argparse.Namespace, initial: dict[str, Any] | None = None) -> None:
@@ -974,7 +1127,7 @@ def _hf_browser(query: str | None, args: argparse.Namespace, initial: dict[str, 
         if data.get("hidden_too_big") and not show_all:
             header.append(f"{data['hidden_too_big']} model(s) too big for this hardware hidden ([a] shows them)")
         header.append("Yours: [INSTALLED] on disk  [LOADED] in memory  [HAVE <quant>] different quant on disk")
-        keys = {"/": "search", "s": "search", "h": "top", "a": "all", "i": "mine", "r": "refresh"}
+        keys = {"/": "search", "s": "search", "p": "paste", "h": "top", "a": "all", "i": "mine", "r": "refresh"}
         if not rows:
             # Empty state: explain why, and offer real recovery actions (never a fake model row).
             hidden = int(data.get("hidden_too_big") or 0)
@@ -997,20 +1150,28 @@ def _hf_browser(query: str | None, args: argparse.Namespace, initial: dict[str, 
             if installed_only:
                 items.append("[i] Show all models (not just downloaded)")
                 acts.append("mine")
-            items += ["[s] Search again", "[h] Browse top Hugging Face models for my hardware", "[b] Back"]
-            acts += ["search", "top", "back"]
+            items += ["[p] Paste HF repo / URL / hf download command", "[s] Search again", "[h] Browse top Hugging Face models for my hardware", "[b] Back"]
+            acts += ["paste", "search", "top", "back"]
             header = header + ["", reason, ""]
-            hints = "[↑/↓ j/k] move  [Enter] choose  [/] search  [b/Esc] back  [?] help  [q] quit"
+            hints = "[↑/↓ j/k] move  [Enter] choose  [p] paste repo  [/] search  [a] all  [b/Esc] back  [q] quit"
             action, idx = tui.choose(items, title=title, header=header, hints=hints, keys=keys)
             if action == "select":
                 action = acts[idx]
             if action in ("back", "quit"):
                 return
+            if action == "paste":
+                if _paste_hf_repo_interactive(args) == "quit":
+                    return
+                continue
             if action == "search":
-                q = tui.ask("Search Hugging Face for: ")
+                q = tui.ask("Search HF (or paste owner/repo, URL, or hf download): ")
                 if q and q.strip():
-                    query = q.strip()
-                    data = None
+                    if hf_search.parse_hf_input(q.strip()):
+                        if _paste_hf_repo_interactive(args, prefill=q.strip()) == "quit":
+                            return
+                    else:
+                        query = q.strip()
+                        data = None
                 continue
             if action == "top":
                 query = None
@@ -1028,7 +1189,7 @@ def _hf_browser(query: str | None, args: argparse.Namespace, initial: dict[str, 
                 data = None
             continue
         items = [_row_label(i, r) for i, r in enumerate(rows, 1)]
-        hints = "[↑/↓ j/k] move  [Enter] details + quants  [/] search  [h] top  [a] all  [i] mine  [b/Esc] back  [?] help  [q] quit"
+        hints = "[↑/↓ j/k] move  [Enter] details  [p] paste repo/URL  [/] search  [h] top  [a] all  [i] mine  [b/Esc] back  [q] quit"
         action, idx = tui.choose(
             items, title=title, header=header, hints=hints,
             keys=keys,
@@ -1040,11 +1201,19 @@ def _hf_browser(query: str | None, args: argparse.Namespace, initial: dict[str, 
                 if _hf_detail(rows[idx]) == "quit":
                     return
             continue
+        if action == "paste":
+            if _paste_hf_repo_interactive(args) == "quit":
+                return
+            continue
         if action == "search":
-            q = tui.ask("Search Hugging Face for: ")
+            q = tui.ask("Search HF (or paste owner/repo, URL, or hf download): ")
             if q and q.strip():
-                query = q.strip()
-                data = None
+                if hf_search.parse_hf_input(q.strip()):
+                    if _paste_hf_repo_interactive(args, prefill=q.strip()) == "quit":
+                        return
+                else:
+                    query = q.strip()
+                    data = None
             continue
         if action == "top":
             query = None
@@ -2218,6 +2387,189 @@ def _missing_model_recovery(target_info: dict[str, Any], dry_run: bool = False) 
         print("No local models are installed.")
 
 
+def _hermes_summary_lines(st: dict[str, Any], pending: dict[str, Any] | None = None) -> list[str]:
+    eff = dict(st)
+    if pending:
+        eff.update(pending)
+    ls_bin = shutil.which("llama-server")
+    ctx_val = eff.get("model_context_length")
+    ctx_str = str(ctx_val) if ctx_val else "(unset / server default)"
+    reas = eff.get("agent_reasoning_effort") or "(default)"
+    disabled = list(eff.get("agent_disabled_toolsets") or [])
+    code_off = "code_execution" in disabled
+    ap_mode = eff.get("approvals_mode") or "smart"
+    if not st.get("approvals_mode_explicit") and (not pending or "approvals_mode" not in pending):
+        ap_mode += " (default)"
+    docker_net = "disabled (--network=none)" if not st.get("terminal_docker_network", True) else "enabled"
+    lines = [
+        f"Config:           {display_path(Path(st['path']))}",
+        f"Model:            {eff.get('model_default') or '(none)'}",
+        f"Endpoint:         {eff.get('model_base_url') or '(unset)'}  (provider: {eff.get('model_provider') or 'auto'})",
+        f"Context length:   {ctx_str}",
+        f"Reasoning effort: {reas}",
+        f"code_execution:   {'DISABLED' if code_off else 'enabled'}  (disabled_toolsets: {disabled or '[]'})",
+        f"approvals.mode:   {ap_mode}",
+        f"Guardrails:       terminal.backend={st.get('terminal_backend', 'local')}, docker_network={docker_net}",
+        f"llama-server:     {ls_bin if ls_bin else 'NOT installed (install llama.cpp b13171+ to run on :8080)'}",
+    ]
+    if pending:
+        lines.append(f"Unsaved changes:  {len(pending)} field(s) staged - choose [s] Review diff & Save")
+    return lines
+
+
+def print_hermes_settings(as_json: bool = False) -> None:
+    st = agent_sync.hermes_settings_read()
+    st["llama_server_path"] = shutil.which("llama-server")
+    if as_json:
+        print(json.dumps(st, indent=2))
+        return
+    print("=== Hermes Agent settings ===")
+    for ln in _hermes_summary_lines(st):
+        print("  " + ln)
+
+
+def run_hermes_settings_editor(config_path: Path | None = None) -> None:
+    """In-app arrow-key editor for ~/.hermes/config.yaml with masked diff + timestamped backup."""
+    pending: dict[str, Any] = {}
+    start = 0
+    while True:
+        st = agent_sync.hermes_settings_read(config_path)
+        eff = {**st, **pending}
+        disabled = list(eff.get("agent_disabled_toolsets") or [])
+        code_off = "code_execution" in disabled
+        header = _hermes_summary_lines(st, pending if pending else None)
+        items = [
+            f"Endpoint & provider       ({eff.get('model_base_url') or 'unset'} | {eff.get('model_provider') or 'auto'})",
+            f"Context length            ({eff.get('model_context_length') or 'unset'})",
+            f"Reasoning effort          ({eff.get('agent_reasoning_effort') or 'default'})",
+            f"Toggle code_execution     (currently {'DISABLED' if code_off else 'enabled'})",
+            f"approvals.mode            ({eff.get('approvals_mode') or 'smart'})",
+            "[q4] Apply Qwen 4 + Hermes Video Preset (64K/128K, high, no code_exec, manual)",
+            "[l]  Show ready-to-run llama-server command",
+            "[s]  Review diff & Save" + (f" ({len(pending)} staged)" if pending else ""),
+            "[b]  Back",
+        ]
+        hints = "[↑/↓] move  [Enter] edit  [s] review & save  [l] llama-server cmd  [b/Esc] back"
+        action, idx = tui.choose(items, title="Hermes Agent settings", header=header, hints=hints,
+                                 keys={"s": "save", "l": "llama"}, start=start)
+        if action in ("back", "quit"):
+            if pending and not tui.confirm("Discard unsaved Hermes setting changes?", default=False):
+                continue
+            return
+        if action == "save":
+            idx = 7
+        elif action == "llama":
+            idx = 6
+        else:
+            start = idx
+
+        if idx == 0:
+            ep_items = [
+                f"LM Studio     ({agent_sync.DEFAULT_BASE_URL}, provider: lmstudio)",
+                f"llama-server  ({agent_sync.HERMES_LLAMA_SERVER_URL}, provider: custom)",
+                "Custom OpenAI-compatible URL...",
+                "[b] Cancel",
+            ]
+            a2, i2 = tui.choose(ep_items, title="Hermes endpoint")
+            if a2 == "select":
+                if i2 == 0:
+                    pending["model_provider"] = "lmstudio"
+                    pending["model_base_url"] = agent_sync.DEFAULT_BASE_URL
+                elif i2 == 1:
+                    pending["model_provider"] = "custom"
+                    pending["model_base_url"] = agent_sync.HERMES_LLAMA_SERVER_URL
+                elif i2 == 2:
+                    u = tui.ask("Custom base_url (e.g. http://127.0.0.1:8080/v1): ")
+                    if u and u.strip():
+                        pending["model_provider"] = "custom"
+                        pending["model_base_url"] = u.strip()
+        elif idx == 1:
+            ctx_items = ["8192", "32768", "65536 (64K - recommended minimum for Qwen 4)", "131072 (128K)", "Custom...", "Clear (use server default)", "[b] Cancel"]
+            a2, i2 = tui.choose(ctx_items, title="Hermes model.context_length")
+            if a2 == "select":
+                if i2 in (0, 1, 2, 3):
+                    pending["model_context_length"] = [8192, 32768, 65536, 131072][i2]
+                elif i2 == 4:
+                    c = tui.ask("Context length (tokens, e.g. 65536): ")
+                    if c and c.strip().isdigit() and int(c.strip()) > 0:
+                        pending["model_context_length"] = int(c.strip())
+                elif i2 == 5:
+                    pending["model_context_length"] = None
+        elif idx == 2:
+            r_items = ["low", "medium", "high (recommended for Qwen 4)", "xhigh", "default (clear)", "[b] Cancel"]
+            a2, i2 = tui.choose(r_items, title="Hermes agent.reasoning_effort")
+            if a2 == "select" and i2 < 5:
+                pending["agent_reasoning_effort"] = ["low", "medium", "high", "xhigh", ""][i2]
+        elif idx == 3:
+            new_dis = list(disabled)
+            if code_off:
+                new_dis = [x for x in new_dis if x != "code_execution"]
+            else:
+                new_dis.append("code_execution")
+            pending["agent_disabled_toolsets"] = new_dis
+        elif idx == 4:
+            m_items = [
+                "manual (recommended guardrail - asks you before commands)",
+                "smart  (Hermes default - model self-approves safe commands)",
+                "off    (bypass approvals - NOT recommended for uncensored models)",
+                "[b] Cancel",
+            ]
+            a2, i2 = tui.choose(m_items, title="Hermes approvals.mode")
+            if a2 == "select" and i2 < 3:
+                pending["approvals_mode"] = ["manual", "smart", "off"][i2]
+        elif idx == 5:
+            p_items = [
+                "64K context + llama-server (http://127.0.0.1:8080/v1, provider: custom)",
+                "128K context + llama-server (http://127.0.0.1:8080/v1, provider: custom)",
+                "64K context + keep LM Studio (http://127.0.0.1:1234/v1, provider: lmstudio)",
+                "[b] Cancel",
+            ]
+            a2, i2 = tui.choose(p_items, title="Apply Qwen 4 + Hermes Video Preset",
+                                header=["Stages: context >= 64K, reasoning_effort=high, disable code_execution, approvals.mode=manual."])
+            if a2 == "select" and i2 < 3:
+                use_ls = i2 in (0, 1)
+                ctx_v = 131072 if i2 == 1 else 65536
+                pending.update(agent_sync.qwen4_hermes_preset(eff, use_llama_server=use_ls, ctx=ctx_v))
+        elif idx == 6:
+            hw = detect_hardware()
+            vram_gb = float((hw.get("gpu") or {}).get("vram_gb") or 16.0)
+            model_name = eff.get("model_default") or "<model.gguf>"
+            ctx_v = int(eff.get("model_context_length") or 65536)
+            cmd = hf_search.llama_server_command(f"~/.lmstudio/models/{model_name}.gguf", vram_gb=vram_gb, ctx=ctx_v, model_size_gb=15.5)
+            ls_bin = shutil.which("llama-server")
+            tui.page([
+                f"llama-server: {ls_bin if ls_bin else 'NOT installed (needs llama.cpp b13171+ for Qwen 4)'}",
+                f"Hardware:     {vram_gb:g} GB VRAM",
+                "",
+                "Command (64K+ ctx, --jinja, flash attention, KV q8_0):",
+                f"  {cmd}",
+                "",
+                "Notes from video:",
+                "  - Replace -m path with your exact shard 1 .gguf path.",
+                "  - On 16 GB NVIDIA, keep per_layer_token_embd=CPU + expert offload in RAM.",
+                "  - Pair with approvals.mode: manual and Docker backend (docker_network: false) for guardrails.",
+            ], title="llama-server command for Hermes")
+        elif idx == 7:
+            plan = agent_sync.hermes_settings_plan(pending, path=config_path)
+            if not plan["changed"]:
+                tui.page(["No changes to write to ~/.hermes/config.yaml."], title="Hermes settings")
+                pending.clear()
+                continue
+            diff_lines = ["Preview changes to " + display_path(plan["path"]) + " (secrets masked):", ""] + plan["diff"].splitlines()
+            tui.page(diff_lines, title="Confirm Hermes config diff")
+            if tui.confirm(f"Write these changes to {display_path(plan['path'])} (timestamped backup created first)?", default=False):
+                bak = agent_sync.hermes_settings_apply(plan)
+                pending.clear()
+                tui.page([
+                    f"Updated {display_path(plan['path'])}.",
+                    f"Backup saved: {bak.name}" if bak else "Created new config file.",
+                ], title="Hermes settings saved")
+        elif idx == 8:
+            if pending and not tui.confirm("Discard unsaved Hermes setting changes?", default=False):
+                continue
+            return
+
+
 def run_model_switcher() -> None:
     """Arrow-key Model Switcher & Agent Hub."""
     start = 0
@@ -2233,7 +2585,9 @@ def run_model_switcher() -> None:
         header = [_loaded_header(rows), ""] + _agent_table(agents, rows) + ["", "Local models"]
         items = [installed_models.format_model_row(r, users.get(r["key"])) for r in rows]
         items += [
+            "[e] Hermes settings (endpoint, context, reasoning, tools, approvals)",
             "[w] Wire a model into agents",
+            "[p] Paste Hugging Face repo / URL / hf download command",
             "[h] Browse / download more models (HF)",
             "[b] Back",
         ]
@@ -2241,14 +2595,20 @@ def run_model_switcher() -> None:
             items,
             title="Switch coding model",
             header=header,
-            hints="[↑/↓] move  [Enter] model actions  [w] wire  [h] HF  [b/Esc] back",
-            keys={"w": "wire", "h": "hf"},
+            hints="[↑/↓] move  [Enter] model actions  [e] Hermes  [w] wire  [p] paste HF  [h] HF  [b/Esc] back",
+            keys={"e": "hermes", "w": "wire", "p": "paste", "h": "hf"},
             start=start,
         )
         if action in ("back", "quit"):
             return
+        if action == "hermes" or (action == "select" and items[idx].startswith("[e]")):
+            run_hermes_settings_editor()
+            continue
         if action == "wire" or (action == "select" and items[idx].startswith("[w]")):
             _wire_agent_first()
+            continue
+        if action == "paste" or (action == "select" and items[idx].startswith("[p]")):
+            _paste_hf_repo_interactive(argparse.Namespace(vram_gb=None, ram_gb=None, json=False))
             continue
         if action == "hf" or (action == "select" and items[idx].startswith("[h]")):
             _hf_from_switcher("hf")
@@ -2447,10 +2807,17 @@ def register_subcommands(sub: argparse._SubParsersAction) -> None:
     phf.set_defaults(func=cmd_models_hf, query=None)
 
     for name in ("search", "find"):
-        psr = msub.add_parser(name, help="Search Hugging Face GGUF models by keyword, filtered for this hardware")
-        psr.add_argument("query", nargs="+", help="Search words, e.g. qwen coder")
+        psr = msub.add_parser(name, help="Search Hugging Face GGUF models by keyword (or paste repo/URL/hf download)")
+        psr.add_argument("query", nargs="+", help="Search words, owner/repo, HF URL, or hf download command")
         _add_hf_options(psr)
         psr.set_defaults(func=cmd_models_search)
+
+    ppaste = msub.add_parser("paste", help="Inspect/download an exact HF repo, URL, or hf download command (no size hiding)")
+    ppaste.add_argument("spec", nargs="*", help="owner/repo, https://huggingface.co/..., or hf download command")
+    ppaste.add_argument("--vram-gb", type=float, default=None, help="Override detected GPU VRAM (GB)")
+    ppaste.add_argument("--ram-gb", type=float, default=None, help="Override detected system RAM (GB)")
+    ppaste.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    ppaste.set_defaults(func=cmd_models_paste)
 
     ps = msub.add_parser("setup", help="Download recommended GGUF(s) and wire into LM Studio + pi")
     ps.add_argument("--role", default="all", choices=["all", "agent", "code", "fast", "heavy"])
@@ -2517,6 +2884,18 @@ def register_subcommands(sub: argparse._SubParsersAction) -> None:
         raise SystemExit(agent_sync.wire(a.model, targets, base_url=a.base_url, ctx=a.ctx, dry_run=a.dry_run, yes=a.yes))
 
     au.set_defaults(func=_agents_use)
+
+    ah = asub.add_parser("hermes", help="View or edit Hermes Agent settings (context, reasoning, tools, approvals)")
+    ah.add_argument("--json", action="store_true", help="Output current Hermes settings as JSON")
+    ah.add_argument("--edit", action="store_true", help="Launch interactive Hermes settings editor")
+
+    def _agents_hermes(a: argparse.Namespace) -> None:
+        if a.edit and _tui_ok():
+            run_hermes_settings_editor()
+        else:
+            print_hermes_settings(as_json=a.json)
+
+    ah.set_defaults(func=_agents_hermes)
 
     ph = sub.add_parser("_helper", help=argparse.SUPPRESS)
     ph.add_argument("helper_cmd", choices=["header", "resolve-game", "game-choices"])

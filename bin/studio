@@ -525,8 +525,10 @@ interactive_menu() {
             "Preview setup plan (--dry-run)" \
             "Download & integrate all recommended models" \
             "Download & integrate one role (agent / code / fast)" \
+            "[p] Paste Hugging Face repo / URL / hf download command" \
             "[h] Top Hugging Face models for my hardware" \
             "[s] Search Hugging Face models" \
+            "[e] Hermes settings (context, reasoning, tools, approvals)" \
             "[w] Wire a downloaded model into agents (Hermes, pi, ...)" \
             "Back to menu") || break
           case "$mact" in
@@ -539,10 +541,23 @@ interactive_menu() {
             *Hugging\ Face\ models\ for\ my\ hardware*)
               STUDIO_NO_PROMPT= "$CLI" models hf || true
               ;;
+            *Paste\ Hugging\ Face*)
+              hf_paste=$(gum input --width 100 --header "Paste HF repo, URL, or hf download command:" --placeholder "e.g. owner/repo or hf download nokeepai/Qwen4-35B-A3B-Unbound-GGUF --revision v1.4") || continue
+              if [ -n "$hf_paste" ]; then
+                STUDIO_NO_PROMPT= "$CLI" models paste "$hf_paste" || true
+              fi
+              ;;
             *Search\ Hugging\ Face*)
-              hf_query=$(gum input --header "Search Hugging Face GGUF models:" --placeholder "e.g. qwen coder, devstral, llama") || continue
+              hf_query=$(gum input --width 100 --header "Search Hugging Face GGUF models (or paste repo/URL):" --placeholder "e.g. qwen coder, owner/repo, or https://huggingface.co/...") || continue
               if [ -n "$hf_query" ]; then
                 STUDIO_NO_PROMPT= "$CLI" models search "$hf_query" || true
+              fi
+              ;;
+            *Hermes\ settings*)
+              if tui_available; then
+                "$CLI" agents hermes --edit || true
+              else
+                run_show "$CLI" agents hermes || true
               fi
               ;;
             *Wire*)
