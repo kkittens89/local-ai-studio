@@ -88,6 +88,7 @@ def show_job(job: Path) -> int:
         return 2
     m = json.loads(mp.read_text())
     print(f"Job:        {m.get('name')}  ({job})")
+    print(f"3D Viewer:  https://dh-originpc-eon17x.tail9fed2d.ts.net/3d/view/{job.name}")
     print(f"Dimensions: {' x '.join(str(v) for v in m.get('dimensions_mm') or [])} mm")
     print(f"Layers:     {m.get('layers')}    Estimated time: {m.get('estimated_time')}    Filament: {m.get('filament_used_g')} g")
     print("Colors:")
@@ -253,7 +254,8 @@ def interactive() -> int:
                 name = _ask("Job name (blank = file name): ")
                 height = _ask("Target height mm (blank = 80): ") or "80"
                 color = _ask("Filament color (blank = white): ")
-                args = ["from-image", front, "--height", height]
+                quality = _ask("Quality [fast/standard/high] (blank = standard): ") or "standard"
+                args = ["from-image", front, "--height", height, "--quality", quality]
                 if back:
                     args += ["--back", str(Path(back).expanduser())]
                 if left:

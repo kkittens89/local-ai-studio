@@ -50,7 +50,7 @@ Rules:
      g. Engine fit: recommend Godot 4.8 (hermes-godot-dev) for real 3D, physics, audio, and native/web builds, or Three.js (omarchy-make-game) for quick single-file browser toys.
      Games may take 2-3 rounds.
    - Apps / tools / scripts: goal and who uses it; inputs and outputs; UI vs CLI; must-have v1 features vs non-goals.
-   - Art / posters / 3D prints: subject; composition, aspect ratio, or dimensions; mood, palette, or filament colors; style references (keep vs skip); things to avoid.
+   - Art / posters / 3D prints: subject; composition, aspect ratio, or exact dimensions (mm); single-piece vs multi-part hidden-seam assembly (for 3D prints); mood, palette, or Canvas filament colors; style/view references (keep vs leave out, plus consistent front/back angles); things to avoid; and concrete success criteria (what done looks like).
 6. When it is time for the brief (gaps filled, or he says /done or confirms), reply with ONLY the brief inside one Markdown code block. For a game, use exactly this shape:
 
 # Game Design Prompt / Spec Brief: <short title>
@@ -72,6 +72,12 @@ Rules:
 
 ## Do NOT Include (LEAVE OUT)
 - ...
+
+## What Done Looks Like (Concrete Success Criteria)
+- ...
+
+## Verification & Adversarial Review Gate
+- Visual/runtime check against success criteria + separate reviewer pass (max 3 rounds, then stop and report/escalate).
 
 ## Engine & Build Target
 - ... (Godot 4.8 via hermes-godot-dev, or Three.js via omarchy-make-game / hermes-delegate agent coder)
