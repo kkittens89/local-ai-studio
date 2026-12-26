@@ -14,6 +14,10 @@ fi
 GUIDE="$HOME/Documents/Local AI Studio Guide.md"
 PM="$HOME/.local/share/local-ai-studio/project_manager.py"
 DEV="$HOME/.local/share/local-ai-studio/studio_dev.py"
+PROMPT="$HOME/.local/share/local-ai-studio/studio_prompt.py"
+if [ ! -f "$PROMPT" ] && [ -f "$SCRIPT_DIR/../lib/studio_prompt.py" ]; then
+  PROMPT="$SCRIPT_DIR/../lib/studio_prompt.py"
+fi
 if [ ! -f "$DEV" ] && [ -f "$SCRIPT_DIR/../lib/studio_dev.py" ]; then
   DEV="$SCRIPT_DIR/../lib/studio_dev.py"
 fi
@@ -62,6 +66,9 @@ Usage:
                                           Claude Pro edit -> Godot 4.8 headless check -> auto-fix loop
   studio repair [--status|--check-now] [--log [N]]
                                           Hermes Repair Bot status, one check pass, or recent repair log
+  studio prompt ["<rough idea>"] [--engine qwen|claude] [--out FILE] [--dry-run]
+                                          Prompt Interviewer: short questions with defaults, KEEP vs LEAVE OUT
+                                          for references, then a ready-to-use Prompt / Spec Brief (local Qwen by default)
   studio status                           Show GPU VRAM, LM Studio, ComfyUI, Godot, routing
   studio free                             Unload ComfyUI models from VRAM
   studio stop                             Stop ComfyUI & free VRAM
@@ -454,6 +461,19 @@ menu_repair() {
   done
 }
 
+menu_prompt() {
+  local idea engine
+  echo "Prompt Interviewer: answer 3-5 short questions, then get a ready-to-use brief. Default engine is local Qwen (\$0)."
+  idea=$(ask_text "Rough idea (optional, you can add a reference image path): " "e.g. isometric low-poly golf like this screenshot")
+  engine=$(ui_choose "Interview engine:" "qwen (local, \$0, recommended)" "claude (Claude Pro)") || engine="qwen"
+  if [[ "$engine" == claude* ]]; then engine=claude; else engine=qwen; fi
+  if [ -n "$idea" ]; then
+    python3 "$PROMPT" "$idea" --engine "$engine" || true
+  else
+    python3 "$PROMPT" --engine "$engine" || true
+  fi
+}
+
 interactive_menu() {
   local hw_label
   hw_label=$("$CLI" _helper header 2>/dev/null || echo "Local AI")
@@ -467,6 +487,7 @@ interactive_menu() {
     "C. Code (Claude Pro)"
     "G. Godot Game Dev (Claude Pro + Check)"
     "H. Hermes Repair Bot"
+    "P. Prompt Interviewer (Sharpen an idea before coding)"
     "6. Switch local model (chat / vision / local agents)"
     "7. Open ComfyUI editor"
     "8. Open Godot 4.8"
@@ -647,6 +668,10 @@ interactive_menu() {
         menu_repair
         pause_page "Hermes Repair Bot"
         ;;
+      P.*)
+        menu_prompt
+        pause_page "Prompt Interviewer"
+        ;;
       4.*)
         scaffold_game
         pause_page "Local AI Studio"
@@ -795,6 +820,9 @@ case "$cmd" in
     ;;
   repair)
     exec python3 "$DEV" repair "$@"
+    ;;
+  prompt)
+    exec python3 "$PROMPT" "$@"
     ;;
   godot)
     case "${1:-}" in

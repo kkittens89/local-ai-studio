@@ -10,6 +10,7 @@ Local Qwen is not used for coding here.
   studio godot check <project-dir>
   studio godot dev <project-dir> "<task>" [--max-iters 3] [--dry-run]
   studio repair [--status | --check-now] [--log]
+  studio prompt ["<rough idea>"] [--engine qwen|claude] [--out FILE] [--dry-run]
 """
 from __future__ import annotations
 
@@ -265,6 +266,10 @@ def main() -> int:
         return cmd_godot(rest)
     if cmd == "repair":
         return cmd_repair(rest)
+    if cmd == "prompt":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import studio_prompt
+        return studio_prompt.main(rest)
     print(f"Unknown studio_dev command: {cmd}", file=sys.stderr)
     return 2
 
