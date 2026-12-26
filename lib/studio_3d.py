@@ -354,8 +354,12 @@ def register_subcommands(sub, cli_mod) -> None:
 
     # studio 3d image
     p_img = sub3d.add_parser("image", help="Turn an image into a repaired, printable STL")
-    p_img.add_argument("image", help="Input image path")
-    p_img.add_argument("--engine", choices=["hunyuan", "trellis2"], default="hunyuan")
+    p_img.add_argument("image", help="Input front image path")
+    p_img.add_argument("--back", help="Optional back view image path (uses local Hunyuan3D-2mv)")
+    p_img.add_argument("--left", help="Optional left view image path (uses local Hunyuan3D-2mv)")
+    p_img.add_argument("--right", help="Optional right view image path (uses local Hunyuan3D-2mv)")
+    p_img.add_argument("--no-bg-remove", action="store_true", help="Skip automatic background removal (hunyuan-mv)")
+    p_img.add_argument("--engine", choices=["hunyuan-mv", "hunyuan", "trellis2"], default="hunyuan-mv")
     p_img.add_argument("--height-mm", type=float, help="Target height in mm (default: auto 80 mm for unit GLBs)")
     p_img.add_argument("--max-mm", type=float, help="Target max bounding-box dimension in mm")
     p_img.add_argument("--repair-mode", choices=["auto", "fill", "voxel"], default="auto")
@@ -374,6 +378,49 @@ def register_subcommands(sub, cli_mod) -> None:
         ts = datetime.now().strftime("%Y%m%d-%H%M%S")
         run_dir = OUT_3D_DIR / f"{ts}-{_slugify(src.stem)}"
         run_dir.mkdir(parents=True, exist_ok=True)
+        use_mv = (args.engine == "hunyuan-mv") or bool(args.back or args.left or args.right)
+        if use_mv:
+            tool = HOME / ".local/bin/hermes-image-to-3d"
+            if not tool.is_file():
+                raise RuntimeError(f"hermes-image-to-3d not found at {tool}")
+            out_stl = Path(args.out).expanduser().resolve() if args.out else (run_dir / "model.stl")
+            cmd = [str(tool), str(src), "--out", str(out_stl), "--out-glb", str(run_dir / "raw_model.glb"), "--json"]
+            if args.back:
+                cmd += ["--back", str(Path(args.back).expanduser().resolve())]
+            if args.left:
+                cmd += ["--left", str(Path(args.left).expanduser().resolve())]
+            if args.right:
+                cmd += ["--right", str(Path(args.right).expanduser().resolve())]
+            if args.height_mm is not None:
+                cmd += ["--height", str(args.height_mm)]
+            if args.max_mm is not None:
+                cmd += ["--max-mm", str(args.max_mm)]
+            if args.steps:
+                cmd += ["--steps", str(args.steps)]
+            if args.seed is not None:
+                cmd += ["--seed", str(args.seed)]
+            if args.no_bg_remove:
+                cmd.append("--no-bg-remove")
+            proc = subprocess.run(cmd, text=True, capture_output=True)
+            if proc.returncode != 0:
+                raise RuntimeError((proc.stderr or proc.stdout or "hermes-image-to-3d failed").strip())
+            mv = json.loads(proc.stdout)
+            if args.open:
+                mv["slicer_cmd"] = _launch_slicer(out_stl)
+            if args.json:
+                print(json.dumps(mv, indent=2))
+            elif args.quiet:
+                print(mv["out_stl"])
+            else:
+                ext = mv["extents_mm"]
+                print(f"Saved STL:  {mv['out_stl']}")
+                print(f"Raw GLB:    {mv.get('out_glb')} ({mv['model']}, {mv['gen_seconds']}s, {mv['peak_vram_mb']} MiB VRAM)")
+                print(f"Views:      {', '.join(mv['views'].keys())}")
+                print(f"Repair:     {mv['repair_method']} | watertight {'YES' if mv['watertight'] else 'NO'} ({mv['faces']:,} faces)")
+                print(f"Size (mm):  {ext[0]:.1f} x {ext[1]:.1f} x {ext[2]:.1f} mm  (min_z={mv['bounds_min'][2]:.2f})")
+                if mv.get("slicer_cmd"):
+                    print(f"Opened in:  {mv['slicer_cmd']}")
+            return
         rep = _run_image_to_3d(cli_mod, src, run_dir, args)
         if args.json:
             print(json.dumps(rep, indent=2))
@@ -595,6 +642,12 @@ def register_subcommands(sub, cli_mod) -> None:
         comfy_dir = cli_mod.COMFY_DIR
         models_dir = comfy_dir / "models"
 
+        mv_py = HOME / ".local/share/image-to-3d/.venv/bin/python"
+        mv_run = HOME / ".local/share/image-to-3d/run_hunyuan3d.py"
+        if mv_py.is_file() and mv_run.is_file():
+            print(f"Hunyuan3D-2mv:  READY (single + multi-view, GPU-safe VRAM handoff) [{mv_py}]")
+        else:
+            print("Hunyuan3D-2mv:  MISSING (~/.local/share/image-to-3d)")
         hy_p = models_dir / "checkpoints/hunyuan_3d_v2.1.safetensors"
         if hy_p.is_file():
             print(f"Hunyuan3D 2.1:  READY ({hy_p.stat().st_size / 1e9:.2f} GB) [{hy_p}]")

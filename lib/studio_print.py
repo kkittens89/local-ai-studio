@@ -217,8 +217,9 @@ def interactive() -> int:
                   f"layers {m.get('layers')}  {m.get('estimated_time')}")
         if not jobs:
             print("  (none yet)")
-        print("\n  g) Generate from Prompt (local Qwen 4 designs the STL, then slice + preview)")
-        print("  v) Generate from SVG / Image (logo relief magnet, coaster, keychain, badge, plaque)")
+        print("\n  i) Sculpt 3D from Image(s) (1-4 views: front + optional back/left/right, local Hunyuan3D-2mv)")
+        print("  g) Generate from Prompt (local Qwen 4 designs the STL, then slice + preview)")
+        print("  v) Generate from SVG / Image (flat 2D logo relief magnet, coaster, keychain, badge, plaque)")
         print("  p) Save a design prompt for Hermes")
         print("  s) Slice STL parts with Canvas positions")
         print("  r) Refresh slots")
@@ -242,6 +243,30 @@ def interactive() -> int:
                 rc = _run(args).returncode
                 print("Generated, sliced and previewed. Nothing was printed; approve only after reviewing the preview."
                       if rc == 0 else "Generation or slicing did not finish (see message above).")
+        elif c == "i":
+            front = _ask("Front image path (.png/.jpg/.webp): ")
+            if front:
+                front = str(Path(front).expanduser())
+                back = _ask("Back image path (optional, blank to skip): ")
+                left = _ask("Left image path (optional, blank to skip): ")
+                right = _ask("Right image path (optional, blank to skip): ")
+                name = _ask("Job name (blank = file name): ")
+                height = _ask("Target height mm (blank = 80): ") or "80"
+                color = _ask("Filament color (blank = white): ")
+                args = ["from-image", front, "--height", height]
+                if back:
+                    args += ["--back", str(Path(back).expanduser())]
+                if left:
+                    args += ["--left", str(Path(left).expanduser())]
+                if right:
+                    args += ["--right", str(Path(right).expanduser())]
+                if name:
+                    args += ["--name", name]
+                if color:
+                    args += ["--color", color]
+                rc = _run(args).returncode
+                print("Sculpted, sliced and previewed. Nothing was printed; approve only after reviewing the preview."
+                      if rc == 0 else "Sculpting or slicing did not finish (see message above).")
         elif c == "v":
             src = _ask("SVG or image file (.svg/.png/.jpg/.webp): ")
             if src:
@@ -249,7 +274,7 @@ def interactive() -> int:
                 name = _ask("Job name (blank = file name): ")
                 preset = _ask("Preset [magnet/coaster/keychain/badge/plaque] (blank = magnet): ").lower() or "magnet"
                 colors = _ask("Colors base,emblem (blank = black,white): ")
-                args = ["from-svg" if src.lower().endswith(".svg") else "from-image", "--input", src, "--preset", preset]
+                args = ["from-svg" if src.lower().endswith(".svg") else "relief", "--input", src, "--preset", preset]
                 if name:
                     args += ["--name", name]
                 if colors:
@@ -296,9 +321,10 @@ def register_subcommands(sub3d) -> None:
     pr.add_argument("job")
     pr.add_argument("--approved", action="store_true")
     pr.add_argument("--dry-run", action="store_true")
-    for alias, hlp in (("from-svg", "SVG logo -> relief STLs (magnet/coaster/keychain/badge/plaque), slice + preview"),
-                       ("from-image", "PNG/JPG/WEBP image -> relief STLs, slice + preview"),
-                       ("relief", "SVG or image -> relief STLs, slice + preview"),
+    for alias, hlp in (("from-image", "1-4 image(s) (front + optional --back/--left/--right) -> 3D STL via local Hunyuan3D-2mv, slice + preview"),
+                       ("sculpt", "Alias of from-image (local Hunyuan3D-2mv 3D mesh from 1-4 images)"),
+                       ("from-svg", "SVG logo -> flat relief STLs (magnet/coaster/keychain/badge/plaque), slice + preview"),
+                       ("relief", "SVG or image -> flat relief STLs, slice + preview"),
                        ("from-prompt", "Text prompt -> STL via local Qwen 4 (or --engine claude), slice + preview")):
         g = sp.add_parser(alias, help=hlp + "; never prints. Options are passed to hermes-3d-print (add --help)",
                           add_help=False)
@@ -332,7 +358,7 @@ def register_subcommands(sub3d) -> None:
             return slice_job(args.parts, args.name, args.material)
         if cmd == "open":
             return open_slicer(Path(args.job).expanduser())
-        if cmd in ("from-svg", "from-image", "relief", "from-prompt"):
+        if cmd in ("from-svg", "from-image", "sculpt", "relief", "from-prompt"):
             return forward(cmd, list(getattr(args, "rest", []) or []))
         if cmd == "approve":
             return print_job(Path(args.job).expanduser(), args.approved, args.dry_run)
