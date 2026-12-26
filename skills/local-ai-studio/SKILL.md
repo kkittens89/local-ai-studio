@@ -160,3 +160,14 @@ Enter on a model offers Load, Reload, or Unload, Load + wire into agents, Wire o
 If a role such as `agent` is not configured, `studio model use agent` resolves it to an installed recommendation when one matches. Otherwise it lists installed models instead of passing the role name to LM Studio.
 
 Model loads, unloads, and downloads use one rewritten progress line, for example `Loading devstral-small-2-24b-instruct-2512... [████████░░░░░░░░] 52%  (3.1s)`, and finish with `✓ Loaded <model> in X.Xs`. When output is not a terminal, only the start and the final result are printed.
+
+## Coding: use Claude Pro, not local Qwen
+
+Real coding (games, apps, scripts) goes through Claude Pro (subscription, $0 extra API; API key env vars unset):
+
+```bash
+studio code "<task>" --cwd <dir> [--edit]          # default read-only plan
+studio godot check <project-dir>                    # read-only Godot 4.8 check
+studio godot dev <project-dir> "<task>" [--max-iters 3] [--dry-run]
+studio repair [--status|--check-now] [--log [N]]    # Hermes Repair Bot
+```

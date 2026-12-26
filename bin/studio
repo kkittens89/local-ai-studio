@@ -13,13 +13,17 @@ else
 fi
 GUIDE="$HOME/Documents/Local AI Studio Guide.md"
 PM="$HOME/.local/share/local-ai-studio/project_manager.py"
+DEV="$HOME/.local/share/local-ai-studio/studio_dev.py"
+if [ ! -f "$DEV" ] && [ -f "$SCRIPT_DIR/../lib/studio_dev.py" ]; then
+  DEV="$SCRIPT_DIR/../lib/studio_dev.py"
+fi
 if [ ! -f "$PM" ] && [ -f "$SCRIPT_DIR/../lib/project_manager.py" ]; then
   PM="$SCRIPT_DIR/../lib/project_manager.py"
 fi
 
 show_help() {
   cat <<'HELP'
-Local AI Studio — One command for local images, videos, game assets, coding LLMs, and games.
+Local AI Studio — One command for local images, videos, game assets, coding with Claude Pro, and games.
 
 Usage:
   studio                                  Open interactive menu
@@ -49,7 +53,15 @@ Usage:
                                             Options: --no-tmux  --force  --dry-run  --pick
   studio project open <name|#>            Open a project in Godot (Godot projects) or its folder
   studio project add <path>               Register a project folder outside ~/Games
+  studio code "<task>" [--cwd DIR] [--edit]
+                                          Real coding with Claude Pro (subscription, $0 extra API), not local Qwen
+                                            Default: read-only plan. --edit lets Claude modify files. --dry-run shows the command.
   studio godot                            Launch Godot 4.8
+  studio godot check <project-dir>        Read-only Godot check (project.godot, res:// refs, headless --check-only)
+  studio godot dev <project-dir> "<task>" [--max-iters 3] [--dry-run]
+                                          Claude Pro edit -> Godot 4.8 headless check -> auto-fix loop
+  studio repair [--status|--check-now] [--log [N]]
+                                          Hermes Repair Bot status, one check pass, or recent repair log
   studio status                           Show GPU VRAM, LM Studio, ComfyUI, Godot, routing
   studio free                             Unload ComfyUI models from VRAM
   studio stop                             Stop ComfyUI & free VRAM
@@ -165,10 +177,14 @@ PROJ
   fi
 
   if [ -z "$agent" ] && command -v gum >/dev/null 2>&1 && [ -t 0 ]; then
-    agent=$(ui_choose "Launch an AI coding agent in $dir?" "pi (terminal)" "hermes (terminal)" "Open in Godot" "Just show path")
+    agent=$(ui_choose "Launch an AI coding agent in $dir?" "Claude Pro coder (recommended for coding)" "pi (terminal, local model)" "hermes (terminal)" "Open in Godot" "Just show path")
   fi
 
   case "$agent" in
+    Claude*)
+      echo "Claude Pro coder in $dir (subscription, \$0 extra API). Type your coding task, or /exit to leave."
+      cd "$dir" && exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_TOKEN claude
+      ;;
     pi*)
       if [ -z "$model_spec" ] && command -v gum >/dev/null 2>&1 && [ -t 0 ]; then
         local choices
@@ -342,6 +358,102 @@ ui_confirm() {
   fi
 }
 
+# ---- Claude Pro coding / Godot dev loop / Repair Bot menus ----
+ask_text() {
+  local prompt="$1" placeholder="${2:-}"
+  if command -v gum >/dev/null 2>&1; then
+    gum input --width 100 --placeholder "$placeholder" --prompt "$prompt" || true
+  else
+    local v=""
+    read -rp "$prompt" v || true
+    printf '%s' "$v"
+  fi
+}
+
+pick_godot_project() {
+  local dirs=() d pick
+  for d in "$HOME"/Games/*/; do
+    [ -f "$d/project.godot" ] && dirs+=("${d%/}")
+  done
+  if [ ${#dirs[@]} -gt 0 ]; then
+    pick=$(ui_choose "Pick a Godot project:" "${dirs[@]}" "Other folder...") || return 1
+    if [ "$pick" != "Other folder..." ]; then printf '%s' "$pick"; return 0; fi
+  fi
+  pick=$(ask_text "Project folder: " "~/Games/chess-rpg")
+  printf '%s' "$pick"
+}
+
+menu_code() {
+  local task cwd mode
+  echo "Real coding runs on Claude Pro (subscription, \$0 extra API), not local Qwen."
+  task=$(ask_text "Coding task: " "e.g. add a pause menu to the game")
+  [ -z "$task" ] && return 0
+  cwd=$(ask_text "Project folder [$PWD]: " "$PWD")
+  cwd="${cwd:-$PWD}"
+  cwd="${cwd/#\~/$HOME}"
+  mode=$(ui_choose "Mode:" "Plan only (read-only, recommended first)" "Edit files (--edit)") || return 0
+  if [[ "$mode" == Edit* ]]; then
+    run_show python3 "$DEV" code "$task" --cwd "$cwd" --edit
+  else
+    run_show python3 "$DEV" code "$task" --cwd "$cwd"
+  fi
+}
+
+menu_godot_dev() {
+  local proj act task iters
+  proj=$(pick_godot_project) || return 0
+  [ -z "$proj" ] && return 0
+  proj="${proj/#\~/$HOME}"
+  while true; do
+    act=$(ui_choose "Godot Game Dev: $proj" \
+      "Check project (read-only)" \
+      "Run verified dev task (Claude Pro edit -> check -> auto-fix)" \
+      "Dry-run dev task (show plan + check only)" \
+      "Pick another project" \
+      "Back to menu") || return 0
+    case "$act" in
+      Check*)
+        run_show python3 "$DEV" godot check "$proj"
+        ;;
+      Run*|Dry-run*)
+        task=$(ask_text "Game-dev task: " "e.g. fix the enemy movement script")
+        [ -z "$task" ] && continue
+        iters=$(ask_text "Max fix iterations [3]: " "3")
+        [[ "$iters" =~ ^[0-9]+$ ]] || iters=3
+        if [[ "$act" == Dry-run* ]]; then
+          run_show python3 "$DEV" godot dev "$proj" "$task" --max-iters "$iters" --dry-run
+        else
+          run_show python3 "$DEV" godot dev "$proj" "$task" --max-iters "$iters"
+        fi
+        ;;
+      Pick*)
+        proj=$(pick_godot_project) || return 0
+        [ -z "$proj" ] && return 0
+        proj="${proj/#\~/$HOME}"
+        ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+menu_repair() {
+  local act
+  while true; do
+    run_show python3 "$DEV" repair --status
+    act=$(ui_choose "Hermes Repair Bot:" \
+      "Refresh status" \
+      "Run a check now (--check-now)" \
+      "View recent repair log" \
+      "Back to menu") || return 0
+    case "$act" in
+      Refresh*) ;;
+      "Run a check"*) run_show python3 "$DEV" repair --check-now ;;
+      View*) run_show python3 "$DEV" repair --log 20 ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
 interactive_menu() {
   local hw_label
   hw_label=$("$CLI" _helper header 2>/dev/null || echo "Local AI")
@@ -352,7 +464,10 @@ interactive_menu() {
     "3D. 3D Printable (Hunyuan3D / OpenSCAD / STL)"
     "4. Make a game with AI (pi / hermes)"
     "5. Recommend & set up models (for this PC)"
-    "6. Switch coding model"
+    "C. Code (Claude Pro)"
+    "G. Godot Game Dev (Claude Pro + Check)"
+    "H. Hermes Repair Bot"
+    "6. Switch local model (chat / vision / local agents)"
     "7. Open ComfyUI editor"
     "8. Open Godot 4.8"
     "9. Open AI-Studio folder"
@@ -416,6 +531,9 @@ interactive_menu() {
       [Qq]|quit|exit)
         break
         ;;
+      [Cc]) choice="C. Code (Claude Pro)" ;;
+      [Gg]) choice="G. Godot Game Dev (Claude Pro + Check)" ;;
+      [Hh]) choice="H. Hermes Repair Bot" ;;
     esac
     # Typed numbers map to the matching menu entry (e.g. 3 -> "3. ...", 3d -> "3D. ...")
     if [[ "$choice" =~ ^[0-9]+[dD]?$ ]]; then
@@ -516,6 +634,18 @@ interactive_menu() {
             ;;
         esac
         pause_page "Local AI Studio"
+        ;;
+      C.*)
+        menu_code
+        pause_page "Code (Claude Pro)"
+        ;;
+      G.*)
+        menu_godot_dev
+        pause_page "Godot Game Dev"
+        ;;
+      H.*)
+        menu_repair
+        pause_page "Hermes Repair Bot"
         ;;
       4.*)
         scaffold_game
@@ -660,7 +790,18 @@ case "$cmd" in
   menu-preview)
     exec python3 "$PM" menu-preview "$@"
     ;;
+  code)
+    exec python3 "$DEV" code "$@"
+    ;;
+  repair)
+    exec python3 "$DEV" repair "$@"
+    ;;
   godot)
+    case "${1:-}" in
+      check|dev|help|-h|--help)
+        exec python3 "$DEV" godot "$@"
+        ;;
+    esac
     nohup "$HOME/.local/bin/godot" "$@" >/dev/null 2>&1 &
     echo "Launched Godot 4.8."
     ;;

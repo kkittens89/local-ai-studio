@@ -411,3 +411,28 @@ Enter on a model offers Load, Reload, or Unload, Load + wire into agents, Wire o
 If a role such as `agent` is not configured, `studio model use agent` resolves it to an installed recommendation when one matches. Otherwise it lists installed models instead of passing the role name to LM Studio.
 
 Model loads, unloads, and downloads use one rewritten progress line, for example `Loading devstral-small-2-24b-instruct-2512... [████████░░░░░░░░] 52%  (3.1s)`, and finish with `✓ Loaded <model> in X.Xs`. When output is not a terminal, only the start and the final result are printed.
+
+## Coding with Claude Pro, Godot Game Dev, and Hermes Repair Bot
+
+Real coding (games, apps, scripts) in Studio runs on the **Claude Pro subscription** through the Claude Code CLI, never on local Qwen. `ANTHROPIC_API_KEY` and `ANTHROPIC_TOKEN` are always unset before Claude starts, so nothing is billed to a paid API. Local models stay available for quick local chat, vision, and Hermes routing.
+
+```bash
+studio code "explain how the save system works" --cwd ~/Games/chess-rpg   # read-only plan (default)
+studio code "add a pause menu" --cwd ~/Games/chess-rpg --edit             # Claude Pro may edit files
+studio code "..." --dry-run                                               # show the resolved Claude command only
+
+studio godot                                                              # launch the Godot 4.8 editor (unchanged)
+studio godot check ~/Games/chess-rpg                                      # read-only: project.godot, res:// refs, headless --check-only
+studio godot dev ~/Games/chess-rpg "fix enemy movement" [--max-iters 3]   # Claude Pro edit -> Godot check -> auto-fix loop
+studio godot dev ~/Games/chess-rpg "fix enemy movement" --dry-run         # show the plan and run the check only
+
+studio repair                                                             # Hermes Repair Bot live status (default --status)
+studio repair --check-now                                                 # run one repair check pass now
+studio repair --log [N]                                                   # last N entries of the vault repair log (default 15)
+```
+
+- `studio code` calls `hermes-delegate agent coder` (Claude Pro) and falls back to the `claude` CLI.
+- `studio godot check` wraps `~/.local/bin/hermes-godot-check`; `studio godot dev` wraps `~/.local/bin/hermes-godot-dev`.
+- `studio repair` wraps `~/.local/bin/hermes-repair-bot`; the log is `~/Documents/Shared-Vault/Ops/Repair-Log.md`.
+- Interactive menu: **C. Code (Claude Pro)**, **G. Godot Game Dev (Claude Pro + Check)** (pick a project, check, run or dry-run a verified dev task), and **H. Hermes Repair Bot** (status, check now, repair log). You can also type `c`, `g`, or `h`. Menu item 6 is now **Switch local model (chat / vision / local agents)**, and `studio game` offers **Claude Pro coder** first when it asks which agent to launch.
+- 3D Print `from-prompt` still defaults to local Qwen 4 for simple CAD scripts; add `--engine claude` for complex parts so Claude Pro writes `generate.py`.
