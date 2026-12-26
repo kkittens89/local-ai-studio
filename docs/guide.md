@@ -78,6 +78,25 @@ Run `studio game my-rpg` (or `studio game my-rpg --model agent --thinking off`) 
 - **Multi-color tip:** For Elegoo CANVAS multi-color prints, paint zones directly on the repaired `.stl` inside ElegooSlicer.
 - Check installed 3D models & tools: `studio 3d status`
 
+### 3D Print: generate, slice, preview (`studio 3d print`)
+
+`studio 3d print` is the Canvas-aware print view backed by `~/.local/bin/hermes-3d-print`. Jobs are shared with Hermes in `~/3d-prints/<name>/`. Generation and slicing never start a print; printing still requires `approve --approved` after you review the preview.
+
+- **From an SVG or image (logos, badges, magnets, coasters, keychains, plaques):**
+  ```bash
+  studio 3d print from-svg --input logo.svg --name my-logo-magnet            # preset magnet: 52 mm, 4 mm base, 46 mm disc, 1 mm raised emblem, 2 magnet pockets
+  studio 3d print from-image --input logo.png --name my-coaster --preset coaster
+  studio 3d print from-svg --help                                           # all options: --preset, --diameter, --width, --height, --base-mm, --relief-mm, --disc-mm, --colors, --invert, --emblem, --magnet-pockets, --hole, --positions, --no-slice
+  ```
+  SVGs are rendered with a real SVG renderer (fill rules respected). Foreground/background is auto-detected, and monochrome circular badge logos whose artwork is cut out of the disc (like the Steam logo) become a raised emblem instead of holes. Output is a two-tone `black_base.stl` + `white_emblem.stl` (change with `--colors`), checked watertight, then sliced with the 4-view `preview.png`.
+- **From a text prompt:**
+  ```bash
+  studio 3d print from-prompt "a small 40x20x15mm cable clip with a 6mm channel" --name cable-clip
+  studio 3d print from-prompt "two-color name plate" --name name-plate --colors black,white --verify-vision
+  ```
+  Local Qwen 4 (`http://127.0.0.1:8080/v1`) writes `generate.py`, runs it, validates the STLs (watertight, volume, Z=0, bed size) and retries up to 2 times with the error fed back. `--engine claude` uses the Claude Code CLI with `ANTHROPIC_API_KEY`/`ANTHROPIC_TOKEN` unset.
+- The interactive view (`studio 3d print menu`, or the 3D Print entry in the `studio` menu) has **Generate from Prompt** and **Generate from SVG / Image**.
+
 ## Continue Where You Left Off (Projects & Resume)
 Open **Local AI Studio** and the menu shows a **CURRENT PROJECTS** side panel listing your game projects with their status:
 - **LIVE tmux**: `pi` is still running in the background; resume jumps right back in, even mid-turn.

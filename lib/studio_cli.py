@@ -498,6 +498,11 @@ def cmd_comfy(args):
 
 
 def main():
+    # Generation subcommands take hermes-3d-print options (e.g. --input, --name). Python 3.14 argparse
+    # rejects those before a REMAINDER positional can collect them, so forward them directly.
+    if sys.argv[1:3] == ["3d", "print"] and len(sys.argv) > 3 and sys.argv[3] in ("from-svg", "from-image", "relief", "from-prompt"):
+        import studio_print
+        raise SystemExit(studio_print.forward(sys.argv[3], sys.argv[4:]))
     ap = argparse.ArgumentParser(prog="studio", description="Local AI Studio CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
 

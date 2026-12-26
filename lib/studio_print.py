@@ -6,6 +6,7 @@ Nothing here starts a print unless the user explicitly confirms "Approve & Print
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -147,6 +148,14 @@ def print_job(job: Path, approved: bool, dry_run: bool) -> int:
     return _run(args).returncode
 
 
+def forward(subcmd: str, rest: list[str]) -> int:
+    """Pass generation commands straight to hermes-3d-print (from-svg / from-image / relief / from-prompt).
+
+    These only generate STLs, slice and write preview.png. They never print.
+    """
+    return _run([subcmd, *rest]).returncode
+
+
 def open_slicer(job: Path) -> int:
     return _run(["open-slicer", "--job", str(job)]).returncode
 
@@ -208,13 +217,46 @@ def interactive() -> int:
                   f"layers {m.get('layers')}  {m.get('estimated_time')}")
         if not jobs:
             print("  (none yet)")
-        print("\n  p) New prompt for Hermes to design")
+        print("\n  g) Generate from Prompt (local Qwen 4 designs the STL, then slice + preview)")
+        print("  v) Generate from SVG / Image (logo relief magnet, coaster, keychain, badge, plaque)")
+        print("  p) Save a design prompt for Hermes")
         print("  s) Slice STL parts with Canvas positions")
         print("  r) Refresh slots")
         print("  b) Back")
         c = _ask("Open job # or choose: ").lower()
         if c.isdigit() and 1 <= int(c) <= len(jobs):
             _job_menu(jobs[int(c) - 1]["dir"])
+        elif c == "g":
+            prompt = _ask("Describe the object (e.g. 40x20x15mm cable clip with a 6mm channel): ")
+            if prompt:
+                name = _ask("Job name (blank = from description): ")
+                colors = _ask("Colors (blank = black, e.g. black,white): ")
+                eng = _ask("Engine [local/claude] (blank = local Qwen 4): ").lower()
+                args = ["from-prompt", prompt]
+                if name:
+                    args += ["--name", name]
+                if colors:
+                    args += ["--colors", colors]
+                if eng in ("local", "claude"):
+                    args += ["--engine", eng]
+                rc = _run(args).returncode
+                print("Generated, sliced and previewed. Nothing was printed; approve only after reviewing the preview."
+                      if rc == 0 else "Generation or slicing did not finish (see message above).")
+        elif c == "v":
+            src = _ask("SVG or image file (.svg/.png/.jpg/.webp): ")
+            if src:
+                src = str(Path(src).expanduser())
+                name = _ask("Job name (blank = file name): ")
+                preset = _ask("Preset [magnet/coaster/keychain/badge/plaque] (blank = magnet): ").lower() or "magnet"
+                colors = _ask("Colors base,emblem (blank = black,white): ")
+                args = ["from-svg" if src.lower().endswith(".svg") else "from-image", "--input", src, "--preset", preset]
+                if name:
+                    args += ["--name", name]
+                if colors:
+                    args += ["--colors", colors]
+                rc = _run(args).returncode
+                print("Generated, sliced and previewed. Nothing was printed; approve only after reviewing the preview."
+                      if rc == 0 else "Generation or slicing did not finish (see message above).")
         elif c == "p":
             prompt = _ask("Describe the object: ")
             if prompt:
@@ -254,6 +296,13 @@ def register_subcommands(sub3d) -> None:
     pr.add_argument("job")
     pr.add_argument("--approved", action="store_true")
     pr.add_argument("--dry-run", action="store_true")
+    for alias, hlp in (("from-svg", "SVG logo -> relief STLs (magnet/coaster/keychain/badge/plaque), slice + preview"),
+                       ("from-image", "PNG/JPG/WEBP image -> relief STLs, slice + preview"),
+                       ("relief", "SVG or image -> relief STLs, slice + preview"),
+                       ("from-prompt", "Text prompt -> STL via local Qwen 4 (or --engine claude), slice + preview")):
+        g = sp.add_parser(alias, help=hlp + "; never prints. Options are passed to hermes-3d-print (add --help)",
+                          add_help=False)
+        g.add_argument("rest", nargs=argparse.REMAINDER)
 
     def _dispatch(args):
         rc = _dispatch_inner(args)
@@ -283,6 +332,8 @@ def register_subcommands(sub3d) -> None:
             return slice_job(args.parts, args.name, args.material)
         if cmd == "open":
             return open_slicer(Path(args.job).expanduser())
+        if cmd in ("from-svg", "from-image", "relief", "from-prompt"):
+            return forward(cmd, list(getattr(args, "rest", []) or []))
         if cmd == "approve":
             return print_job(Path(args.job).expanduser(), args.approved, args.dry_run)
         return 1
