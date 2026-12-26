@@ -470,6 +470,7 @@ interactive_menu() {
           "Parametric functional part (OpenSCAD + local LLM)" \
           "Repair & scale existing mesh (.glb/.obj/.stl -> .stl)" \
           "3D Status (models, OpenSCAD, slicer)" \
+          "3D Print (Canvas slots, jobs, preview, approve & print)" \
           "Back to menu") || continue
         case "$act3d" in
           Text*)
@@ -506,6 +507,9 @@ interactive_menu() {
             open_flag=()
             ui_confirm "Open repaired STL in slicer?" && open_flag=(--open)
             run_show "$CLI" 3d repair "$mf" "${h_flag[@]}" "${open_flag[@]}" || true
+            ;;
+          "3D Print"*)
+            run_show "$CLI" 3d print menu || true
             ;;
           3D*)
             run_show "$CLI" 3d status || true

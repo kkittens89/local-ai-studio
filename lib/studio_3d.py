@@ -348,6 +348,7 @@ def _print_repair_summary(rep: dict) -> None:
 
 
 def register_subcommands(sub, cli_mod) -> None:
+    import studio_print
     p3d = sub.add_parser("3d", help="3D printables workflow (Hunyuan3D 2.1, TRELLIS.2, OpenSCAD, mesh repair, slicer)")
     sub3d = p3d.add_subparsers(dest="sub3d", required=True)
 
@@ -645,3 +646,4 @@ def register_subcommands(sub, cli_mod) -> None:
         print(f"Outputs:        ~/AI-Studio/3d/ ({count_3d} item(s))")
 
     p_st.set_defaults(func=_cmd_status)
+    studio_print.register_subcommands(sub3d)
